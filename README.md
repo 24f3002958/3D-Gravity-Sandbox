@@ -3,7 +3,10 @@
 A 3D N-body gravity sandbox in Python, and the 3D successor to
 [Binary-Star-Gravity-Sandbox](https://github.com/24f3002958/Binary-Star-Gravity-Sandbox).
 
-![Supernova debris sweeping past the planets in slow motion](docs/screenshot.png)
+![Time-lapse of the supernova finale: a white flash, then pastel debris and smoke billowing out past the planets](docs/supernova.gif)
+
+*The supernova finale (key 4), sped up: two white dwarfs merge and blow apart, and the debris sweeps out past
+the planets and fades over the next eight months.*
 
 ## What's new compared with the 2D version
 
@@ -55,8 +58,8 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 - **Supernova finale**: two white dwarfs with five planets on tilted orbits around them. The pair spirals
   together, faster and faster, with a countdown on screen. After about 37 seconds they merge and explode
   as a Type Ia supernova: the playback drops into slow motion while the blast sweeps past the planets,
-  then speeds back up as the debris cloud brightens, cools from blue-white to red and fades, and the
-  planets, no longer held by anything, coast off in straight lines.
+  then speeds back up as the debris cloud and its pastel smoke brighten, cool and fade, and the planets,
+  no longer held by anything, coast off in straight lines.
 - **Solar system**: the Sun and eight planets starting from real positions and velocities from
   NASA/JPL Horizons (a snapshot for 2026-11-25 is bundled in `data/`). Each planet's moons are folded into
   it, so "Earth" is really Earth + Moon.
@@ -74,6 +77,8 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 
 ## The supernova
 
+![Supernova debris sweeping past the planets in slow motion](docs/screenshot.png)
+
 - **Why white dwarfs**: Sun-like stars that collide just merge into a bigger star. Supernovae from
   collisions come from *white dwarfs*, the leftover cores of Sun-like stars: Earth-sized but as heavy as
   the Sun. A white dwarf can't be heavier than about 1.44 Suns (the Chandrasekhar limit), so when these
@@ -84,7 +89,7 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   10¹⁶ times to take three years. It's modelled as a drag on the pair's relative motion with strength
   (r₀/r)⁴ / 8T, which drains energy and angular momentum in the same proportions as gravitational waves.
   The stars merge when their drawn spheres touch; by then a real pair would plunge together within hours.
-- **The debris** (`physics.Ejecta`): the merged star's whole mass becomes 2,000 fragments flying outward.
+- **The debris** (`physics.Ejecta`): the merged star's whole mass becomes 12,000 fragments flying outward.
   A few seconds after the explosion the gas is moving far faster than its own pressure or gravity can
   change, so each fragment coasts in a straight line. Their speeds follow the exponential density profile
   used for Type Ia supernovae (density ∝ e^(−v/vₑ), vₑ = √(E/6M)), with a kinetic energy of 1.5×10⁴⁴ J:
@@ -94,11 +99,16 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   orbit, so each one keeps orbiting until the blast passes it and only then carries on in a straight line.
   The blast takes about half a day to cross the system, which is why the playback switches to slow motion
   (press Up or Down to take over the speed yourself).
-- **How it looks**: fragments are coloured by temperature with a star-temperature colour scale (pale blue,
-  white, yellow, orange, red), hottest at the slow centre, and cool from about 15,000 K to 4,000 K over the
-  following months. The glow follows a Type Ia light curve: an early flash, a main peak about 18 days later
-  (powered by radioactive nickel and cobalt), then a slow fade. The colour scale and the background stars
-  are ideas from [peteraraujo/supernova](https://github.com/peteraraujo/supernova) (Apache-2.0), a 2D
+- **How it looks**: in pastels. Each fragment is a single pixel of light, and the sky is split into
+  patches of icy blue (#cae3eb), lavender, pink, peach and mint. A fragment's colour follows its
+  temperature, which falls from about 15,000 K to 4,000 K over the following months: a whitened version of
+  its patch's pastel while it's hot, then the pastel itself, then a deeper shade of it. The slow centre
+  stays hottest, so the fast outer edge deepens first. Soft puffs of smoke billow out with the debris in
+  the same pastels, a little slower than the fragments, lit by the explosion and thinning out over the
+  months (the smoke is only drawn; it isn't part of the physics). The glow follows a Type Ia light curve:
+  an early flash, a main peak about 18 days later (powered by radioactive nickel and cobalt), then a slow
+  fade. The star-temperature colour scale used for the black hole's torn-apart star, and the background
+  stars, are ideas from [peteraraujo/supernova](https://github.com/peteraraujo/supernova) (Apache-2.0), a 2D
   smoothed-particle-hydrodynamics (SPH) simulation of a star collapsing and exploding. Its SPH gas physics
   isn't used here because gas pressure only matters in the explosion's first seconds, and its neutron-star
   remnant belongs to a different kind of supernova: a Type Ia leaves nothing behind.

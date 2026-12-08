@@ -52,14 +52,27 @@ DEBRIS_FRAGMENTS = 400           # pieces a star is torn into by a black hole's 
 PHOTON_RING = 2.6                # apparent edge of a black hole's shadow, in horizon radii (3 sqrt(3) / 2)
 
 SUPERNOVA_ENERGY = 1.5e44        # kinetic energy of the debris [J] (about 10^51 erg, typical of Type Ia)
-SUPERNOVA_FRAGMENTS = 2000
+SUPERNOVA_FRAGMENTS = 12000      # pieces of debris, each drawn as a tiny point of light
 SUPERNOVA_CLUMPS = 90
 SUPERNOVA_DAYS = 330             # how long the glowing debris is drawn [days]
+SPARK_GAIN = 1.0                 # brightness of each point of debris
+NOVA_GLOW = (220, 205, 214)      # the supernova's glow at its brightest: a blush white...
+NOVA_GLOW_SIZE = 0.45            # ...reaching out this far, in units of the debris' half-mass radius
+GLOW_STEPS = 1024                # the glow's brightness (1 - r)^2, looked up by r^2 in this many steps
+GLOW_FALLOFF = (np.clip(1.0 - np.sqrt(np.arange(2 * GLOW_STEPS + 2) / GLOW_STEPS), 0.0, 1.0) ** 2).astype(np.float32)
+BLAST_RING = (175, 180, 245)     # the faint ring marking the blast front: periwinkle
+SMOKE_PUFFS = 60                 # soft puffs of smoke billowing out with the debris
+SMOKE_TEXTURES = 4               # different puff shapes
+SMOKE_SHADE = 0.5                # smoke colours: half-way from each pastel to its deeper shade
+SMOKE_LIGHT = (0.85, 0.35)       # the smoke's brightness is a + b x the supernova's (over 1, it glows)
+SMOKE_SCALE = 4.0                # smoke and glow are drawn at 1/4 of the screen's resolution or coarser...
+SMOKE_BUDGET = 40000             # ...so that the puffs cover at most this many of those coarse pixels
 BLAST_SECONDS = 12.0             # slow motion: real seconds for the blast to sweep past the planets
 SCREEN_FLASH_FRAMES = 22
 STARFIELD_STARS = 2000
-# Star-temperature colours from hot to cool: pale blue, white, yellow, orange, red, dark red.
-# (The colour scheme and the background stars are ideas from github.com/peteraraujo/supernova, Apache-2.0.)
+# Star-temperature colours from hot to cool, for the star a black hole tears apart: pale blue, white,
+# yellow, orange, red, dark red. (The colour scale and the background stars are ideas from
+# github.com/peteraraujo/supernova, Apache-2.0.)
 TEMPERATURE_COLOURS = [
     (15000.0, (170, 221, 255)),
     (8000.0, (255, 255, 255)),
@@ -68,6 +81,21 @@ TEMPERATURE_COLOURS = [
     (3000.0, (255, 0, 0)),
     (2000.0, (85, 0, 0)),
 ]
+# Supernova debris colours, in pastels. Every fragment glows white while it's hot, cools to its own
+# pastel, and the coolest debris (the fast outer edge of the cloud) cools on to a deeper shade of it.
+# The sky is split into patches, one pastel each, so the cloud shows soft regions of colour.
+DEBRIS_WHITE = (255, 255, 255)
+DEBRIS_PASTELS = (                            # (pastel, deeper shade at the cool edge)
+    ((0xCA, 0xE3, 0xEB), (0x8F, 0xC1, 0xE3)),   # icy blue  #cae3eb, deeper #8fc1e3
+    ((0xD4, 0xC2, 0xF7), (0xA6, 0x8C, 0xEC)),   # lavender  #d4c2f7, deeper #a68cec
+    ((0xF9, 0xC0, 0xD8), (0xEC, 0x8F, 0xBA)),   # pink      #f9c0d8, deeper #ec8fba
+    ((0xFF, 0xCD, 0xBA), (0xF2, 0x98, 0x8A)),   # peach     #ffcdba, deeper #f2988a
+    ((0xBE, 0xEE, 0xE4), (0x7A, 0xD2, 0xC8)),   # mint      #beeee4, deeper #7ad2c8
+)
+DEBRIS_HOT_WHITE = 0.3                        # hot fragments glow a third of the way from their pastel to white
+DEBRIS_PATCHES = 12                           # patches of colour across the sky
+DEBRIS_MIXED = 0.25                           # share of the fragments that take a random pastel instead
+DEBRIS_STOPS = (6500.0, 9000.0, 12000.0)      # [K] deeper shade at or below, pastel, whitened at or above
 
 COLLISION_MODES = ("real size", "drawn size", "off")
 COLLISION_HELP = {
@@ -141,6 +169,24 @@ def to_surface(pixels: np.ndarray, fmt: str) -> pygame.Surface:
     return pygame.image.frombytes(np.ascontiguousarray(pixels).tobytes(), (width, height), fmt)
 
 
+def covered_pixels(x: float, y: float, r: float, w: int, h: int) -> tuple[int, int, int, int]:
+    """(x0, x1, y0, y1): the pixels of a w x h grid whose centres lie within r of (x, y) in x and in y."""
+    return (max(math.ceil(x - r - 0.5), 0), min(math.floor(x + r - 0.5) + 1, w),
+            max(math.ceil(y - r - 0.5), 0), min(math.floor(y + r - 0.5) + 1, h))
+
+
+def plot_points(surface: pygame.Surface, xy: np.ndarray, colours: np.ndarray) -> None:
+    """Single-pixel points at positions ``xy`` in RGB ``colours`` (0-255). Where points share a pixel,
+    the last one shows, so a dense crowd of pastel points stays pastel instead of adding up to white."""
+    width, height = surface.get_size()
+    with np.errstate(invalid="ignore"):
+        x, y = np.rint(xy).T
+        inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)      # also drops NaNs
+    pixels = pygame.surfarray.pixels3d(surface)
+    pixels[x[inside].astype(np.intp), y[inside].astype(np.intp)] = np.minimum(colours[inside], 255.0)
+    del pixels                                       # unlocks the surface
+
+
 # --------------------------------------------------------------------------- supernova look
 
 def temperature_colour(kelvin: np.ndarray) -> np.ndarray:
@@ -150,6 +196,59 @@ def temperature_colour(kelvin: np.ndarray) -> np.ndarray:
     rgb = np.array([c for _, c in stops], dtype=float)
     x = np.log(np.clip(kelvin, stops[0][0], stops[-1][0]))
     return np.stack([np.interp(x, log_t, rgb[:, k]) for k in range(3)], axis=-1)
+
+
+def pastel_shades(pastel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(pastel, deeper shade) RGB arrays, float32, for indices into DEBRIS_PASTELS."""
+    palette = np.array(DEBRIS_PASTELS, dtype=np.float32)                   # (pastels, 2, 3)
+    return palette[:, 0][pastel], palette[:, 1][pastel]
+
+
+def debris_colour(kelvin: np.ndarray, soft: np.ndarray, deep: np.ndarray) -> np.ndarray:
+    """RGB (0-255 floats) for supernova fragments at these temperatures, each cooling to its own pastel
+    ``soft`` and then its deeper shade ``deep`` (see pastel_shades). Blended in log T along DEBRIS_STOPS:
+    the deeper shade, then the pastel, then the pastel whitened by DEBRIS_HOT_WHITE."""
+    edge_t, pastel_t, hot_t = np.log(DEBRIS_STOPS).astype(np.float32)
+    x = np.log(np.asarray(kelvin, dtype=np.float32))
+    to_pastel = np.clip((x - edge_t) / (pastel_t - edge_t), 0.0, 1.0)[:, None]
+    to_hot = np.clip((x - pastel_t) / (hot_t - pastel_t), 0.0, 1.0)[:, None]
+    whiter = np.float32(DEBRIS_HOT_WHITE) * (np.array(DEBRIS_WHITE, dtype=np.float32) - soft)
+    return deep + to_pastel * (soft - deep) + to_hot * whiter
+
+
+def value_noise(rng: np.random.Generator, cells: int, size: int) -> np.ndarray:
+    """Smooth random noise from 0 to 1 on a size x size grid, with about ``cells`` bumps across it."""
+    grid = rng.random((cells + 1, cells + 1))
+    t = np.arange(size) * (cells / size)
+    i = t.astype(int)
+    f = t - i
+    f = f * f * (3.0 - 2.0 * f)                      # smoothstep, so the grid cells don't show
+    rows = grid[i] * (1.0 - f)[:, None] + grid[i + 1] * f[:, None]
+    return rows[:, i] * (1.0 - f) + rows[:, i + 1] * f
+
+
+def smoke_textures(rng: np.random.Generator, count: int = SMOKE_TEXTURES, size: int = 128) -> np.ndarray:
+    """Puffs of smoke, as (count, size, size) thicknesses from 0 to 1: soft round blobs roughened by
+    fractal noise, so that overlapping puffs look billowy. Zero all round the edge."""
+    coords = (np.arange(size) + 0.5) / size * 2.0 - 1.0
+    body = np.clip(1.0 - np.hypot(*np.meshgrid(coords, coords)) ** 2, 0.0, 1.0) ** 2
+    puffs = []
+    for _ in range(count):
+        noise = sum(value_noise(rng, cells, size) * 0.55**k for k, cells in enumerate((3, 6, 12, 24, 48)))
+        noise = (noise - noise.min()) / (noise.max() - noise.min())
+        puff = np.clip(body * (0.2 + 1.6 * noise) - 0.3, 0.0, None)      # the noise eats into the edges
+        puffs.append((puff / puff.max()) ** 1.3)                           # thin edges thinner: less haze
+    return np.array(puffs, dtype=np.float32)
+
+
+def smoke_opacity(age_days: float) -> float:
+    """0 to 1: the smoke billows up within an hour or two of the blast, then thins out over months."""
+    return (1.0 - math.exp(-age_days / 0.04)) * (0.3 + 0.7 * math.exp(-age_days / 60.0))
+
+
+def smoke_swell(age_days: float) -> float:
+    """How much bigger the smoke puffs have grown than the debris cloud: 1 at first, 1.4 after months."""
+    return 1.0 + 0.4 * age_days / (age_days + 25.0)
 
 
 def debris_temperature(age_days: float) -> float:
@@ -237,8 +336,11 @@ def draw_segments(surface, view: View, starts: np.ndarray, ends: np.ndarray, col
     pa = np.clip(view.to_screen(a[keep]), -1e5, 1e5).tolist()
     pb = np.clip(view.to_screen(b[keep]), -1e5, 1e5).tolist()
     colours = [colours] * len(pa) if isinstance(colours, tuple) else [c for c, k in zip(colours, keep) if k]
+    screen = pygame.FRect(surface.get_rect())
     for p, q, colour in zip(pa, pb, colours):
-        pygame.draw.line(surface, colour, p, q)
+        on_screen = screen.clipline(p, q)          # drawing a line far off screen is slow, so trim it first
+        if on_screen:
+            pygame.draw.line(surface, colour, *on_screen)
 
 
 def draw_polyline(surface, view: View, points: np.ndarray, colour, antialias: bool = False) -> None:
@@ -298,20 +400,64 @@ class Flash:
 
 
 @dataclass
+class Smoke:
+    """Soft puffs of smoke billowing out with a supernova's debris, a little slower than the fragments.
+    Only drawn: the smoke isn't part of the physics."""
+
+    directions: np.ndarray           # (S, 3) unit vectors
+    speeds: np.ndarray               # (S,) [m/s]
+    sizes: np.ndarray                # (S,) radius of each puff, as a fraction of the blast front's distance
+    pastel: np.ndarray               # (S,) which of DEBRIS_PASTELS: that of the patch of sky it drifts into
+    thickness: np.ndarray            # (S,) optical depth through the middle of each puff
+    texture: np.ndarray              # (S,) which of the smoke textures each puff uses
+
+    @classmethod
+    def create(cls, ejecta: physics.Ejecta, pastel_for, rng: np.random.Generator,
+               count: int = SMOKE_PUFFS) -> "Smoke":
+        pick = rng.integers(0, len(ejecta.speeds), count)          # follow the debris, knots and all
+        directions = ejecta.directions[pick] + 0.2 * rng.normal(size=(count, 3))
+        directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+        return cls(directions, ejecta.speeds[pick] * rng.uniform(0.3, 0.9, count), rng.uniform(0.12, 0.26, count),
+                   pastel_for(directions), rng.uniform(0.4, 0.9, count), rng.integers(0, SMOKE_TEXTURES, count))
+
+    def positions(self, ejecta: physics.Ejecta, t: float) -> np.ndarray:
+        return ejecta.centre_at(t) + self.directions * (self.speeds * ejecta.age(t))[:, None]
+
+
+@dataclass
 class Supernova:
     """How a supernova is drawn. Its debris (physics.Ejecta) is also part of the physics."""
 
     ejecta: physics.Ejecta
     heat: np.ndarray                 # (P,) temperature factor per fragment: the slow inner debris is hottest
+    pastel: np.ndarray               # (P,) which of DEBRIS_PASTELS each fragment cools to...
+    soft: np.ndarray                 # (P, 3) ...that pastel...
+    deep: np.ndarray                 # (P, 3) ...and its deeper shade
+    smoke: Smoke
     front_speed: float               # speed of the leading edge of the debris [m/s]
     frames: int = 0                  # real frames since the explosion, for the first flash
 
     @classmethod
-    def create(cls, ejecta: physics.Ejecta) -> "Supernova":
+    def create(cls, ejecta: physics.Ejecta, rng: np.random.Generator) -> "Supernova":
         # Speeds are sorted, so a fragment's rank says how far out it is: the slow inner debris stays
-        # hottest, the fast outer layers thin out and cool first (blue-white core, yellow-orange edge).
-        rank = np.arange(len(ejecta.speeds)) / max(len(ejecta.speeds) - 1, 1)
-        return cls(ejecta, 1.45 - 1.1 * rank, float(np.quantile(ejecta.speeds, 0.95)))
+        # hottest, the fast outer layers thin out and cool first (white core, deeper pastels at the edge).
+        count = len(ejecta.speeds)
+        rank = np.arange(count) / max(count - 1, 1)
+        # Split the sky into patches that each cool to one pastel. Some fragments take a random pastel
+        # instead, so that neighbouring patches blend into each other.
+        centres = rng.normal(size=(DEBRIS_PATCHES, 3))
+        centres /= np.linalg.norm(centres, axis=1, keepdims=True)
+        patch_pastels = rng.permutation(np.arange(DEBRIS_PATCHES) % len(DEBRIS_PASTELS))
+
+        def pastel_for(directions: np.ndarray) -> np.ndarray:
+            return patch_pastels[np.argmax(directions @ centres.T, axis=1)]
+
+        pastel = pastel_for(ejecta.directions)
+        mixed = rng.random(count) < DEBRIS_MIXED
+        pastel[mixed] = rng.integers(0, len(DEBRIS_PASTELS), int(mixed.sum()))
+        soft, deep = pastel_shades(pastel)
+        return cls(ejecta, heat=1.45 - 1.1 * rank, pastel=pastel, soft=soft, deep=deep,
+                   smoke=Smoke.create(ejecta, pastel_for, rng), front_speed=float(np.quantile(ejecta.speeds, 0.95)))
 
 
 class Starfield:
@@ -387,6 +533,14 @@ class Sprites:
     def __init__(self) -> None:
         self._spheres: dict[float, tuple[int, np.ndarray, np.ndarray]] = {}
         self._stars: dict[tuple, tuple] = {}
+        self._smoke: np.ndarray | None = None
+
+    def smoke(self) -> np.ndarray:
+        """The smoke puff textures (see smoke_textures), made once from a fixed seed, with a row and a
+        column of zeros on the end for the far edge of a puff."""
+        if self._smoke is None:
+            self._smoke = np.pad(smoke_textures(np.random.default_rng(11)), ((0, 0), (0, 1), (0, 1)))
+        return self._smoke
 
     @staticmethod
     def _disc(radius: float):
@@ -834,7 +988,7 @@ class App:
                                                SUPERNOVA_FRAGMENTS, self.rng, clumps=SUPERNOVA_CLUMPS)
         self.system.fields.append(ejecta)
         self.system.update_accelerations()
-        nova = Supernova.create(ejecta)
+        nova = Supernova.create(ejecta, self.rng)
         self.supernovae.append(nova)
         reach = float(np.max(np.linalg.norm(self.system.x - position, axis=1))) if self.system.n else 5 * AU
         crossing = reach / nova.front_speed                 # seconds for the blast to pass the farthest planet
@@ -917,6 +1071,7 @@ class App:
             self.draw_hole_guides(view)
         if self.show_trails:
             self.draw_trails(view)
+        self.draw_smoke(view)                          # behind the bodies, so planets stay visible in it
         self.draw_bodies(view, positions)
         self.draw_debris(view)
         self.draw_flashes(view)
@@ -1076,10 +1231,84 @@ class App:
         self._glow_layer.fill((0, 0, 0))
         return self._glow_layer
 
+    def draw_smoke(self, view: View) -> None:
+        """Each supernova's smoke and glow. Both are soft, so they're drawn at low resolution, only
+        where they are, then smoothed up to full size: cheap however much of the screen they cover.
+
+        The smoke is puffs drifting out with the debris, each in the pastel of its patch of sky, lit by
+        the supernova (so brightest around the light curve's peak) and thinning out over the months.
+        Where puffs overlap it gets thicker: their optical depths add up. The glow follows the
+        supernova's brightness and adds light on top.
+        """
+        t = self.system.t
+        width, height = self.screen.get_size()
+        puffs = self.sprites.smoke()
+        size = puffs.shape[1] - 1                                    # texture size, without the zero padding
+        soft, deep = (np.array(shades, dtype=np.float32) for shades in zip(*DEBRIS_PASTELS))
+        tints = soft + np.float32(SMOKE_SHADE) * (deep - soft)
+        for nova in self.supernovae:
+            age_days = nova.ejecta.age(t) / DAY
+            light, fade = supernova_light(age_days), supernova_fade(age_days)
+            opacity = smoke_opacity(age_days) * fade
+            glow = min(fade * max(light, math.exp(-nova.frames / 20.0)), 1.0)
+            centre = view.to_camera(nova.ejecta.centre_at(t)[np.newaxis, :] / AU)[0]
+            if centre[2] <= view.near or (opacity < 0.01 and glow < 0.02):
+                continue
+            smoke = nova.smoke
+            cam = view.to_camera(smoke.positions(nova.ejecta, t) / AU)
+            ahead = np.flatnonzero(cam[:, 2] > view.near) if opacity >= 0.01 else np.zeros(0, dtype=int)
+            radii = (smoke.sizes[ahead] * nova.front_speed * age_days * DAY * smoke_swell(age_days) / AU
+                     * view.focal / cam[ahead, 2])
+            # Coarser pixels when the puffs cover a lot of the screen, so the cost stays about the same.
+            covered = float(np.minimum((2.0 * radii + 2.0) ** 2, width * height).sum())
+            scale = max(SMOKE_SCALE, math.sqrt(covered / SMOKE_BUDGET))
+            w, h = int(width / scale) + 2, int(height / scale) + 2
+            drawn = [(k, x, y, r, covered_pixels(x, y, r, w, h)) for k, (x, y), r in
+                     zip(ahead.tolist(), (view.to_screen(cam[ahead]) / scale).tolist(), (radii / scale).tolist())
+                     if r > 0]
+            drawn = [puff for puff in drawn if puff[4][0] < puff[4][1] and puff[4][2] < puff[4][3]]  # on screen
+            gx, gy = view.to_screen(centre) / scale
+            g_radius = min(max(45.0, NOVA_GLOW_SIZE * nova.ejecta.front(t, 0.5) / AU * view.focal / centre[2]),
+                           650.0) / scale
+            g_box = covered_pixels(gx, gy, g_radius, w, h) if glow >= 0.02 else (0, 0, 0, 0)
+            boxes = [box for *_, box in drawn] + ([g_box] if g_box[0] < g_box[1] and g_box[2] < g_box[3] else [])
+            if not boxes:
+                continue
+            # Only the part of the screen with smoke or glow in it, plus a pixel all round for the smoothing.
+            left, right = max(min(b[0] for b in boxes) - 1, 0), min(max(b[1] for b in boxes) + 1, w)
+            top, bottom = max(min(b[2] for b in boxes) - 1, 0), min(max(b[3] for b in boxes) + 1, h)
+            thickness = np.zeros((len(DEBRIS_PASTELS), bottom - top, right - left), dtype=np.float32)
+            for k, x, y, r, (x0, x1, y0, y1) in drawn:               # each puff adds to its pastel's thickness
+                stretch = size / (2.0 * r)
+                u = ((np.arange(x0, x1) + (0.5 - x)) * stretch + size / 2).astype(np.intp)    # 0 to size
+                v = ((np.arange(y0, y1) + (0.5 - y)) * stretch + size / 2).astype(np.intp)
+                thickness[smoke.pastel[k], y0 - top:y1 - top, x0 - left:x1 - left] += \
+                    puffs[smoke.texture[k]][v[:, None], u] * np.float32(smoke.thickness[k] * opacity)
+            depth = thickness.sum(axis=0)
+            cover = -np.expm1(-depth)                                # how much of what's behind it the smoke hides
+            shade = cover * np.float32(SMOKE_LIGHT[0] + SMOKE_LIGHT[1] * light) / np.maximum(depth, 1e-6)
+            rgb = np.tensordot(thickness, tints, axes=(0, 0)) * shade[..., None]   # premultiplied by the cover
+            x0, x1, y0, y1 = g_box
+            if x0 < x1 and y0 < y1:
+                dx = (np.arange(x0, x1) + (0.5 - gx)) / g_radius
+                dy = (np.arange(y0, y1) + (0.5 - gy)) / g_radius
+                falloff = GLOW_FALLOFF[(((dy * dy)[:, None] + dx * dx) * GLOW_STEPS).astype(np.intp)]
+                rgb[y0 - top:y1 - top, x0 - left:x1 - left] += (np.float32(glow) * falloff)[..., None] \
+                    * np.array(NOVA_GLOW, dtype=np.float32)
+            rgba = np.empty(rgb.shape[:2] + (4,), dtype=np.uint8)
+            rgba[..., :3] = np.minimum(rgb, 255.0)
+            # Premultiplied blending: the smoke hides what's behind it by its cover, and the glow just adds
+            # light. The alpha is never 0, because pygame skips fully transparent pixels in some blits.
+            rgba[..., 3] = np.clip(255.0 * cover, 1.0, 255.0)
+            small = to_surface(rgba, "RGBA").convert_alpha()        # the screen's byte order: a much faster blit
+            x, y = round(left * scale), round(top * scale)
+            smooth = pygame.transform.smoothscale(small, (round(right * scale) - x, round(bottom * scale) - y))
+            self.screen.blit(smooth, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
+
     def draw_supernovae(self, view: View) -> None:
-        """The debris itself: every fragment where the physics puts it, coloured by temperature
-        (blue-white when hot, through yellow and orange to red as it cools), plus a glow that
-        follows the supernova's brightness and a ring marking the blast front."""
+        """The debris itself: every fragment where the physics puts it, as a single pixel of light
+        coloured by temperature (its pastel whitened while hot, then the pastel, then a deeper shade of
+        it as it cools), and a faint ring marking the blast front. (The glow is drawn with the smoke.)"""
         t = self.system.t
         for nova in self.supernovae:
             age_days = nova.ejecta.age(t) / DAY
@@ -1088,25 +1317,18 @@ class App:
             centre = view.to_camera(nova.ejecta.centre_at(t)[np.newaxis, :] / AU)[0]
             if centre[2] > view.near:
                 cx, cy = view.to_screen(centre)
-                px_per_au = view.focal / centre[2]
-                strength = fade * max(light, math.exp(-nova.frames / 20.0))
-                if strength > 0.02:
-                    radius = min(max(45.0, 0.6 * nova.ejecta.front(t, 0.5) / AU * px_per_au), 650.0)
-                    glow = self.sprites.nova_glow(min(strength, 1.0), radius)
-                    layer.blit(glow, (int(cx - glow.get_width() / 2), int(cy - glow.get_height() / 2)),
-                               special_flags=pygame.BLEND_RGB_ADD)
-                front = nova.ejecta.front(t) / AU * px_per_au
+                front = nova.ejecta.front(t) / AU * view.focal / centre[2]
                 if 3 < front < 4000:
-                    pygame.draw.circle(layer, dim((120, 170, 230), 0.25 + 0.5 * light * fade), (int(cx), int(cy)),
+                    pygame.draw.circle(layer, dim(BLAST_RING, 0.25 + 0.5 * light * fade), (int(cx), int(cy)),
                                        int(front), 2)
             fragments = view.to_camera(nova.ejecta.positions(t) / AU)
             ahead = fragments[:, 2] > view.near
-            points = np.clip(view.to_screen(fragments[ahead]), -1e5, 1e5).astype(int)
-            kelvin = debris_temperature(age_days) * nova.heat[ahead]
-            colours = (temperature_colour(kelvin) * (fade * (0.3 + 0.7 * light))).astype(int)
-            sizes = 1 + (kelvin > 9000)
-            for (x, y), colour, size in zip(points.tolist(), colours.tolist(), sizes.tolist()):
-                pygame.draw.circle(layer, colour, (x, y), size)
+            # Slowest (hottest) last, so they're on top. (A slice when nothing's behind us: cheaper.)
+            order = slice(None, None, -1) if ahead.all() else np.flatnonzero(ahead)[::-1]
+            kelvin = debris_temperature(age_days) * nova.heat[order]
+            colours = debris_colour(kelvin, nova.soft[order], nova.deep[order]) \
+                * np.float32(SPARK_GAIN * fade * (0.3 + 0.7 * light))
+            plot_points(layer, view.to_screen(fragments[order]), colours)
             self.screen.blit(layer, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
     def lights_for(self, i: int, cam: np.ndarray) -> list[tuple[np.ndarray, float]]:
