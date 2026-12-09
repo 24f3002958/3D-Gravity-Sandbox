@@ -70,8 +70,9 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   50% wider after five laps), while leapfrog keeps it on track.
 - **Black hole**: Sagittarius A*, the 4.3-million-Sun black hole at the centre of our galaxy, ringed by a
   glowing accretion disk whose far side its gravity bends up over its shadow, with neighbours on
-  relativistic orbits. A pulsar's orbit swings round by about 50° a lap, tracing a rosette;
-  a 10-Sun black hole does a "zoom-whirl", whipping almost twice round the hole on each pass; a white dwarf
+  relativistic orbits round it. A pulsar just outside the disk swings its orbit round by about 23° a lap,
+  tracing a rosette; a 10-Sun black hole, with a little bluish-purple disk of its own, does a "zoom-whirl",
+  whipping almost twice round the hole on each pass; an S-star loops further out; a white dwarf
   falls in whole after about 9 seconds, fading and reddening as it nears the horizon; and after about 23
   seconds a Sun-like star is torn apart by tides into a spaghetti-like stream: about a quarter of it falls
   straight in (with a flare), about half stays bound to the hole, the rest is flung away.
@@ -121,7 +122,7 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 
 ## The black hole
 
-![Sagittarius A* with its accretion disk, the far side bent up over the shadow by its gravity](docs/black_hole.png)
+![Sagittarius A* with its accretion disk bent up over its shadow, and the small bluish-purple disk of the stellar black hole beside it](docs/black_hole.png)
 
 - **Relativistic orbits** (`physics.BlackHole`): Newton's pull multiplied by 1 + 3h²/(c²r²), where h is the
   orbiting body's angular momentum per unit mass. That gives exactly the orbit equation general relativity
@@ -153,11 +154,40 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   The scene starts with the camera low, to see the disk bent over the shadow. Following the rays is the
   slow part, so it's only redone when the camera moves: at half the resolution while it's moving, then
   sharp again once it stops.
+- **The small black hole's disk**: the 10-Sun hole gets a little disk of its own, out to 9 of its horizon
+  radii, traced the same way (as if seen from 60 horizon radii away, then shrunk) and tilted the other way.
+  It's bluish purple because the disk round a small hole is much hotter than one round a giant hole (its
+  temperature goes as the hole's mass to the power −¼), so it really is bluer. Like the big one, it's only
+  drawn, and far bigger than it would be: the hole's real horizon is 30 km across.
 - **How the rest looks**: background stars are gravitationally lensed with the point-lens equation: each
   star near the line of sight appears twice, pushed out from the hole and magnified near the Einstein ring,
   and no starlight comes through the shadow. (That weak-field formula is only roughly right this close to
-  a hole; bodies and debris aren't lensed.) The other black hole is drawn as a black disk (its horizon) in
-  its photon ring.
+  a hole; bodies and debris aren't lensed.)
+
+## The planets
+
+![Earth, Mars, Jupiter and Saturn up close](docs/planets.png)
+
+Every planet is drawn pixel by pixel from a map of its surface (`gravity_sandbox/planets.py`), made the
+first time it's needed from fractal noise sampled on a sphere, so there are no seams or pinched poles, and
+the same every run:
+
+- **Earth**: 70% ocean, with continents, deserts in the subtropics, ice caps and drifting clouds. The
+  oceans catch the Sun as a glint, and a thin blue atmosphere glows round the lit edge.
+- **Mercury, Venus and Mars**: cratered grey rock; nothing but pale yellow cloud tops; and cratered rusty
+  rock with polar caps and a faint pink sky at its edge.
+- **Jupiter and Saturn**: bands at their real latitudes, made wavy by the winds and darkening towards their
+  edges. Jupiter has its Great Red Spot. Saturn has its rings (the faint C ring, the bright B ring, the
+  Cassini Division and the A ring with the Encke Gap), with the planet's shadow falling across the rings and
+  theirs across the planet.
+- **Uranus and Neptune**: pale cyan and deep blue, Neptune with a dark spot and bright streaks of cloud.
+- **The supernova's planets** are made up: an ocean world (Aqua), a desert world with dunes (Amber), a violet
+  gas giant (Violet), a pink cloud world (Rose) and an ice world cracked like Europa (Ice).
+
+Each turns about its real axial tilt (Uranus lies on its side, and Venus turns backwards), 300 times
+slower than it really does so you can watch it turn, and is lit by every star in the scene. Follow a
+planet (F) and scroll in to see the detail. The looks are only drawn: the physics still treats each
+planet as a point.
 
 ## Collisions
 
@@ -188,8 +218,9 @@ other become one bigger planet. (The white dwarfs' merger goes through the same 
 - **Speed control**: each frame covers `days_per_second / 60` days, split into steps no longer than the
   preset's `dt_max`, so speeding up takes more steps rather than less accurate ones.
 - **Rendering** (`gravity_sandbox/app.py`): no 3D engine. An orbit camera projects points with a
-  perspective divide, bodies are drawn far-to-near, and planets are shaded pixel by pixel from their
-  star's direction, so you can see their day and night sides.
+  perspective divide, bodies are drawn far-to-near, and planets are drawn pixel by pixel from their surface
+  maps (see [The planets](#the-planets)), lit from their stars' directions, so you see their day and night
+  sides.
 
 ## Project layout
 
@@ -201,6 +232,7 @@ gravity_sandbox/
     presets.py                  ready-made scenes (add your own here)
     horizons.py                 downloads real state vectors from JPL Horizons
     units.py                    constants and orbit helpers
+    planets.py                  planet surfaces: procedural maps, lighting and Saturn's rings
     app.py                      pygame-ce 3D viewer
 data/solar_system_snapshot.json
 tests/                          pytest suite
@@ -223,8 +255,10 @@ then (and coasting in a straight line afterwards), that black-hole orbits preces
 out, that nothing orbits stably inside 3 r_s, that capture needs less than 2r_s·c of angular momentum, that
 energy (with the relativistic term) is conserved, that tidal debris is about half bound, that lensing puts
 images where the lens equation says, that light falls in below 3√3/2 r_s and is bent by twice Newton's angle
-far out, and that the viewer runs off-screen, including the slow-motion blast, the black-hole scene and the
-disk's far side bent up over the shadow.
+far out, that the planets' maps come out the same every run (Earth about 70% ocean with ice caps, Jupiter's
+red spot, Saturn's rings and Cassini Division), that a planet is lit on the side facing its star and turns
+about its tilted axis, and that the viewer runs off-screen, including the slow-motion blast, the black-hole
+scene, the disk's far side bent up over the shadow, and the stellar black hole's bluish-purple disk.
 
 ## Refresh the solar-system snapshot
 

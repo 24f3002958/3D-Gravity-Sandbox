@@ -13,14 +13,16 @@ import math
 import os
 import queue
 import threading
+import zlib
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
-from . import physics, presets  # noqa: E402
+from . import physics, planets, presets  # noqa: E402
 from .units import AU, C_LIGHT, DAY, M_CHANDRASEKHAR, M_SUN, YEAR  # noqa: E402
 
 FPS = 60
@@ -29,7 +31,6 @@ TRAIL_LENGTH = 600               # trail points kept per body (one per frame, so
 MIN_PLANET_PX = 2.5              # bodies never shrink below this many pixels...
 MIN_STAR_PX = 4.0
 MAX_BODY_PX = 260                # ...or grow beyond this
-AMBIENT = 0.07                   # brightness of a planet's night side
 DEFAULT_LIGHT = np.array([-0.45, 0.55, -0.70]) / np.linalg.norm([-0.45, 0.55, -0.70])
 
 BACKGROUND = (6, 7, 14)
@@ -64,6 +65,14 @@ DISK_COLOURS = ((0.15, (50, 20, 14)), (0.35, (140, 68, 40)), (0.55, (200, 125, 8
                 (1.5, (226, 236, 255)))                                                   # inner edge's
 HOLE_HAZE = (70, 36, 24)         # the warm glow round the hole and its disk
 RING_GLOW = (255, 225, 190)      # the thin photon ring round the shadow
+# A smaller black hole gets its own little disk, in bluish purple: the disk round a stellar-mass hole is
+# far hotter than one round a giant hole (temperature goes as M^-1/4), so it really is bluer.
+SMALL_DISK_COLOURS = ((0.15, (28, 16, 58)), (0.35, (78, 52, 160)), (0.55, (128, 104, 222)),
+                      (0.75, (172, 160, 246)), (0.95, (214, 210, 255)), (1.2, (238, 240, 255)),
+                      (1.5, (216, 232, 255)))
+SMALL_RING_GLOW = (220, 205, 255)
+SMALL_HOLE_HAZE = (36, 24, 70)
+SMALL_DISK_PIXELS = 96           # a small hole's disk is traced on a picture this many pixels across
 DISK_SCALE = 1.5                 # the disk is drawn at 1/1.5 of the screen's resolution or coarser...
 DISK_BUDGET = 200000             # ...so that its box covers at most this many of those pixels
 
@@ -394,6 +403,33 @@ def disk_texture(rng: np.random.Generator, rings: int = 160, around: int = 720) 
     return np.clip(texture, 0.3, 1.5)
 
 
+@dataclass(frozen=True)
+class DiskLook:
+    """How an accretion disk looks: which way it faces (its axis, and a direction in its plane, as unit
+    vectors in world space), its inner and outer edges [r_s], its colours by temperature (see
+    DISK_COLOURS), and the colours of its photon ring and of the haze round it."""
+
+    normal: tuple
+    across: tuple
+    inner: float
+    outer: float
+    colours: tuple
+    ring: tuple
+    haze: tuple
+
+    @classmethod
+    def tilted(cls, tilt: float, turn: float, inner: float, outer: float, colours, ring, haze) -> "DiskLook":
+        """A disk whose axis leans ``tilt`` degrees from straight up, towards ``turn`` degrees round from x."""
+        t, a = math.radians(tilt), math.radians(turn)
+        return cls((math.sin(t) * math.cos(a), math.sin(t) * math.sin(a), math.cos(t)),
+                   (math.cos(t) * math.cos(a), math.cos(t) * math.sin(a), -math.sin(t)),
+                   inner, outer, colours, ring, haze)
+
+
+BIG_DISK = DiskLook.tilted(DISK_TILT, 0.0, DISK_INNER, DISK_OUTER, DISK_COLOURS, RING_GLOW, HOLE_HAZE)
+SMALL_DISK = DiskLook.tilted(-16.0, 0.0, 3.0, 9.0, SMALL_DISK_COLOURS, SMALL_RING_GLOW, SMALL_HOLE_HAZE)
+
+
 # --------------------------------------------------------------------------- camera
 
 @dataclass
@@ -699,7 +735,6 @@ class Sprites:
     """Makes (and caches) the bitmaps for planets and stars."""
 
     def __init__(self) -> None:
-        self._spheres: dict[float, tuple[int, np.ndarray, np.ndarray]] = {}
         self._stars: dict[tuple, tuple] = {}
         self._smoke: np.ndarray | None = None
 
@@ -727,26 +762,19 @@ class Sprites:
         alpha = (np.clip((1.0 - rho) * radius + 0.5, 0.0, 1.0) * 255).astype(np.uint8)   # soft 1 px edge
         return n, u, v, rho, alpha
 
-    def _sphere(self, radius: float):
-        key = self.size_step(radius)
-        if key not in self._spheres:
-            if len(self._spheres) > 200:
-                self._spheres.clear()
-            n, u, v, rho, alpha = self._disc(key)
-            # Surface normal of the visible half of the sphere, in camera space.
-            normal = np.dstack([u, -v, -np.sqrt(np.clip(1.0 - rho**2, 0.0, 1.0))])
-            self._spheres[key] = (n, normal, alpha)
-        return self._spheres[key]
-
-    def planet(self, radius: float, colour, lights) -> tuple[pygame.Surface, int]:
-        """Sphere lit by ``lights``: a list of (unit direction in camera space, weight)."""
-        n, normal, alpha = self._sphere(radius)
-        light = np.zeros(alpha.shape)
-        for direction, weight in lights:
-            light += weight * np.clip(normal @ direction, 0.0, None)
-        shade = AMBIENT + (1.0 - AMBIENT) * np.clip(light, 0.0, 1.0)
-        rgb = (shade[..., None] * np.asarray(colour, dtype=float)).astype(np.uint8)
-        return to_surface(np.dstack([rgb, alpha]), "RGBA"), n
+    def planet(self, radius: float, look: planets.PlanetLook, axis: np.ndarray, prime: np.ndarray, lights,
+               clouds_turned: float = 0.0) -> tuple[pygame.Surface, int]:
+        """A planet (see planets.draw) ``radius`` pixels across its radius: its surface, turned to
+        ``axis`` and ``prime`` (camera space), lit by ``lights`` (unit direction in camera space,
+        weight). Big ones are drawn at most planets.DETAIL_LIMIT pixels across and smoothed up."""
+        limit = planets.RINGED_LIMIT if look.rings is not None else planets.DETAIL_LIMIT
+        rgba, n = planets.draw(look, self.size_step(min(radius, limit)), axis, prime, lights, clouds_turned)
+        sprite = to_surface(rgba, "RGBA")
+        if radius > limit:
+            reach = float(look.rings[0][-1]) if look.rings is not None else 1.0
+            n = int(math.ceil(radius * reach)) + 1
+            sprite = pygame.transform.smoothscale(sprite, (2 * n + 1, 2 * n + 1))
+        return sprite, n
 
     def star(self, radius: float, colour):
         """(core sprite, core half-size, glow sprite, glow half-size). The glow is drawn additively."""
@@ -868,6 +896,7 @@ class App:
         self._disk_texture: np.ndarray | None = None
         self._disk_view: tuple | None = None         # (camera key, rough?, scale, box, the traced disk): draw_disk
         self._disk_last_key: tuple | None = None
+        self._small_holes: dict[str, tuple] = {}     # name: (how its disk faces us, its traced disk)
         self.disk_drawn = False                      # whether this frame drew the hole's disk (and its shadow)
         self.status, self.status_frames = "", 0
         self.last_steps, self.last_dt, self.effective_speed, self.capped = 0, 0.0, 0.0, False
@@ -894,6 +923,8 @@ class App:
         self.is_star = [b.is_star for b in preset.bodies]
         self.white_dwarf = [b.white_dwarf for b in preset.bodies]
         self.is_hole = [b.black_hole for b in preset.bodies]
+        self.looks = [None if b.is_star or b.black_hole else planets.look(b.surface, tuple(b.colour))
+                      for b in preset.bodies]            # what each planet's surface looks like
         self.refresh_stars()
         self.trails = Trails(self.system.n, preset.trail_length)
         self.hole = next((f for f in self.system.fields if isinstance(f, physics.BlackHole)), None)
@@ -1114,7 +1145,7 @@ class App:
         name = self.system.names[index]
         self.debris = physics.tidal_disruption(self.system, index, self.hole.name, DEBRIS_FRAGMENTS, self.rng)
         self.radii = np.delete(self.radii, index)
-        del self.colours[index], self.is_star[index], self.white_dwarf[index], self.is_hole[index]
+        del self.colours[index], self.is_star[index], self.white_dwarf[index], self.is_hole[index], self.looks[index]
         self.trails.remove(index)
         self.refresh_stars()
         if self.follow == index:
@@ -1144,7 +1175,7 @@ class App:
         self.radii[keep] *= 1.0 if into_hole else event.growth
         flash_colour = mix(self.colours[keep], (255, 255, 255), 0.5)
         self.radii = np.delete(self.radii, gone)
-        del self.colours[gone], self.is_star[gone], self.white_dwarf[gone], self.is_hole[gone]
+        del self.colours[gone], self.is_star[gone], self.white_dwarf[gone], self.is_hole[gone], self.looks[gone]
         self.trails.remove(gone)
         survivor = keep - 1 if keep > gone else keep
         self.is_star[survivor] = hit_star and not into_hole
@@ -1180,7 +1211,7 @@ class App:
         mass, velocity = self.system.m[index], self.system.v[index].copy()
         physics.remove_body(self.system, index)
         self.radii = np.delete(self.radii, index)
-        del self.colours[index], self.is_star[index], self.white_dwarf[index], self.is_hole[index]
+        del self.colours[index], self.is_star[index], self.white_dwarf[index], self.is_hole[index], self.looks[index]
         self.trails.remove(index)
         self.refresh_stars()
         if self.follow == index:
@@ -1394,10 +1425,20 @@ class App:
             scale = max(DISK_SCALE, round(2.0 * radius / math.sqrt(DISK_BUDGET), 1)) * (2.0 if moving else 1.0)
             box = (max(int((hx - radius) / scale), 0), min(int((hx + radius) / scale) + 1, int(width / scale) + 1),
                    max(int((hy - radius) / scale), 0), min(int((hy + radius) / scale) + 1, int(height / scale) + 1))
-            self._disk_view = (key, moving, scale, box, self.trace_disk(view, hole, r_s, box, scale))
-        _, _, scale, (x0, x1, y0, y1), (cells, rings, spot, omega, colour, brightness, base) = self._disk_view
-        # The gas turns (DISK_SPIN times as fast as it really orbits), carrying its streaks round. They
-        # start out as trailing spirals, and the inner gas orbiting faster winds them up tighter.
+            self._disk_view = (key, moving, scale, box, self.trace_disk(view, hole, r_s, box, scale, BIG_DISK))
+        _, _, scale, (x0, x1, y0, y1), traced = self._disk_view
+        small = to_surface(self.disk_pixels(traced), "RGBA").convert_alpha()
+        x, y = round(x0 * scale), round(y0 * scale)
+        smooth = pygame.transform.smoothscale(small, (round(x1 * scale) - x, round(y1 * scale) - y))
+        self.screen.blit(smooth, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
+        haze = self.sprites.haze(2.0 * DISK_OUTER / distance * view.focal, HOLE_HAZE)    # a warm glow round it all
+        self.screen.blit(haze, haze.get_rect(center=(round(hx), round(hy))), special_flags=pygame.BLEND_RGB_ADD)
+
+    def disk_pixels(self, traced: tuple) -> np.ndarray:
+        """A traced disk (see trace_disk) as RGBA pixels for this moment. The gas turns (DISK_SPIN times
+        as fast as it really orbits), carrying its streaks round: they start out as trailing spirals,
+        and the inner gas orbiting faster winds them up tighter."""
+        cells, rings, spot, omega, colour, brightness, base = traced
         texture = self._disk_texture
         turned = np.mod((spot - omega * np.float32(self.system.t * DISK_SPIN)) * np.float32(0.5 / math.pi), 1.0)
         column = (turned * texture.shape[1]).astype(np.intp) % texture.shape[1]
@@ -1406,19 +1447,46 @@ class App:
         rgba = base.copy()
         flat = rgba.reshape(-1, 4)
         flat[cells, :3] = np.minimum(flat[cells, :3] + colour * np.minimum(streaks * brightness, 2.5)[:, None], 255.0)
-        small = to_surface(rgba, "RGBA").convert_alpha()
-        x, y = round(x0 * scale), round(y0 * scale)
-        smooth = pygame.transform.smoothscale(small, (round(x1 * scale) - x, round(y1 * scale) - y))
-        self.screen.blit(smooth, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
-        haze = self.sprites.haze(2.0 * DISK_OUTER / distance * view.focal, HOLE_HAZE)    # a warm glow round it all
-        self.screen.blit(haze, haze.get_rect(center=(round(hx), round(hy))), special_flags=pygame.BLEND_RGB_ADD)
+        return rgba
 
-    def trace_disk(self, view: View, hole: np.ndarray, r_s: float, box: tuple[int, int, int, int], scale: float):
+    def draw_small_hole(self, view: View, i: int, point: np.ndarray, horizon: float) -> float:
+        """A small black hole (the stellar one in scene 5), drawn like the big one but small and in
+        bluish purple: its own disk (SMALL_DISK), traced as if seen from 60 horizon radii away and
+        shrunk so that a horizon radius is ``horizon`` pixels. ``point`` is where it is in camera space.
+        Returns how far from its centre it reaches on screen [px], for its label."""
+        reach = 1.2 * SMALL_DISK.outer                              # half the picture, in horizon radii
+        size = SMALL_DISK_PIXELS
+        # Trace it as if our camera were looking straight at it, so it's centred (it's small enough
+        # that being off to one side makes no visible difference).
+        forward = (point / np.linalg.norm(point)) @ view.rotation
+        right = np.cross(view.rotation[1], forward)
+        right /= np.linalg.norm(right)
+        aim = SimpleNamespace(centre=np.array([size / 2.0, size / 2.0]), focal=size * 60.0 / (2.0 * reach),
+                              rotation=np.stack([right, np.cross(forward, right), forward]))
+        key = (np.round(aim.rotation @ np.array(SMALL_DISK.normal), 2) + 0.0).tobytes()    # its tilt, as we see it
+        name = self.system.names[i]
+        if self._small_holes.get(name, (None,))[0] != key:
+            r_s = float(self.radii[i])
+            self._small_holes[name] = (key, self.trace_disk(aim, np.array([0.0, 0.0, 60.0 * r_s]), r_s,
+                                                            (0, size, 0, size), 1.0, SMALL_DISK))
+        width = min(max(round(2.0 * reach * horizon), 8), 800)
+        x, y = view.to_screen(point)
+        picture = to_surface(self.disk_pixels(self._small_holes[name][1]), "RGBA").convert_alpha()
+        picture = pygame.transform.smoothscale(picture, (width, width))
+        self.screen.blit(picture, picture.get_rect(center=(round(x), round(y))),
+                         special_flags=pygame.BLEND_PREMULTIPLIED)
+        haze = self.sprites.haze(2.0 * SMALL_DISK.outer * horizon, SMALL_DISK.haze)
+        self.screen.blit(haze, haze.get_rect(center=(round(x), round(y))), special_flags=pygame.BLEND_RGB_ADD)
+        return 0.6 * width
+
+    def trace_disk(self, view, hole: np.ndarray, r_s: float, box: tuple[int, int, int, int], scale: float,
+                   look: "DiskLook"):
         """Follow the ray through each pixel of ``box`` (on a grid ``scale`` times coarser than the screen)
-        past the hole at camera-space position ``hole`` [AU] (see draw_disk). Returns, for the pixels
-        that see the disk: their flat indices in the box, the texture row for their radius, where on the
-        disk they look (angle), the gas's orbital angular speed there [rad/s], their colour and
-        brightness; and the box as RGBA (uint8) without the disk: the shadow and the photon ring."""
+        past the hole at camera-space position ``hole`` [AU], with horizon radius ``r_s`` [AU] and a disk
+        that looks like ``look`` (see draw_disk). Returns, for the pixels that see the disk: their flat
+        indices in the box, the texture row for their radius, where on the disk they look (angle), the
+        gas's orbital angular speed there [rad/s], their colour and brightness; and the box as RGBA
+        (uint8) without the disk: the shadow and the photon ring."""
         if self._paths is None:
             self._paths = PhotonPaths.compute(1.25 * DISK_OUTER, count=1536)
             self._disk_texture = disk_texture(np.random.default_rng(5))
@@ -1441,11 +1509,10 @@ class App:
         ring = np.exp(-((b - PHOTON_RING) / width_b) ** 2) * ahead
         alpha = np.zeros(len(b), dtype=np.float32)
         # Only rays passing close enough can meet the disk or fall in.
-        near = np.flatnonzero(ahead & (b < 1.25 * DISK_OUTER))
+        near = np.flatnonzero(ahead & (b < 1.25 * look.outer))
         bn, cn, sn = b[near], cos_a[near], sin_a[near]
-        tilt = math.radians(DISK_TILT)
-        normal = (view.rotation @ np.array([math.sin(tilt), 0.0, math.cos(tilt)])).astype(np.float32)
-        across = (view.rotation @ np.array([math.cos(tilt), 0.0, -math.sin(tilt)])).astype(np.float32)
+        normal = (view.rotation @ np.array(look.normal)).astype(np.float32)
+        across = (view.rotation @ np.array(look.across)).astype(np.float32)
         around = np.cross(normal, across)
         e2 = [(d[k][near] - cn * towards[k]) / sn for k in range(3)]
         n_e1 = -float(normal @ towards)
@@ -1458,7 +1525,7 @@ class App:
         todo = np.arange(len(near))
         for k in range(3):                                         # the first crossing that meets the disk
             u = self._paths.lookup(bn[todo], start[todo] + phi[todo] + np.float32(k * math.pi))
-            meets = (u >= 1.0 / DISK_OUTER) & (u <= 1.0 / DISK_INNER)
+            meets = (u >= 1.0 / look.outer) & (u <= 1.0 / look.inner)
             u_hit[todo[meets]], crossing[todo[meets]] = u[meets], k
             todo = todo[~meets]
         hit = crossing >= 0
@@ -1473,7 +1540,7 @@ class App:
         spot = np.arctan2(sum(p[k] * around[k] for k in range(3)), sum(p[k] * across[k] for k in range(3))) \
             + DISK_SHEAR * np.log(r)                                                # streaks as trailing spirals
         omega = (C_LIGHT / (r_s * AU) / np.sqrt(2.0 * r ** 3)).astype(np.float32)   # the gas's orbit [rad/s]
-        rings = np.clip((r - DISK_INNER) / (DISK_OUTER - DISK_INNER) * (self._disk_texture.shape[0] - 1),
+        rings = np.clip((r - look.inner) / (look.outer - look.inner) * (self._disk_texture.shape[0] - 1),
                         0.0, self._disk_texture.shape[0] - 1.001).astype(np.float32)   # texture row, fractional
         # Doppler and gravitational shift g: the gas orbits at speed beta (in units of c) along
         # normal x p, and the light leaves it heading back along the ray.
@@ -1486,14 +1553,14 @@ class App:
         beta = 1.0 / np.sqrt(2.0 * (r - 1.0))
         g = np.sqrt(1.0 - beta * beta) / (1.0 - beta * cos_t) * np.sqrt(1.0 - 1.0 / r)
         # A thin disk's temperature, T ~ (r^-3 (1 - sqrt(r_in / r)))^(1/4), relative to its peak.
-        flux = np.maximum((DISK_INNER / r) ** 3 * (1.0 - np.sqrt(DISK_INNER / r)) / 0.0567, 0.0)  # 1 at its peak
-        fade = np.clip((DISK_OUTER - r) / (0.3 * DISK_OUTER), 0.0, 1.0) ** 2       # a soft outer edge
+        flux = np.maximum((look.inner / r) ** 3 * (1.0 - np.sqrt(look.inner / r)) / 0.0567, 0.0)  # 1 at its peak
+        fade = np.clip((look.outer - r) / (0.3 * look.outer), 0.0, 1.0) ** 2       # a soft outer edge
         brightness = (np.power(flux, 0.3) * np.power(g, DISK_BEAMING) * fade).astype(np.float32)
-        colour = colour_ramp(np.power(flux, 0.25) * g, DISK_COLOURS)
+        colour = colour_ramp(np.power(flux, 0.25) * g, look.colours)
         alpha[near[hit]] = np.maximum(alpha[near[hit]], fade)
         ring[near[hit]] *= 1.0 - fade
         base = np.empty((len(b), 4), dtype=np.uint8)
-        base[:, :3] = np.minimum(ring[:, None] * np.array(RING_GLOW, dtype=np.float32), 255.0)
+        base[:, :3] = np.minimum(ring[:, None] * np.array(look.ring, dtype=np.float32), 255.0)
         base[:, 3] = np.clip(255.0 * alpha, 1.0, 255.0)            # never 0: see draw_smoke
         return (near[hit], rings, spot.astype(np.float32), omega, colour, brightness,
                 base.reshape(y1 - y0, x1 - x0, 4))
@@ -1537,8 +1604,12 @@ class App:
             x, y = screen[i]
             is_star = i in self.star_set
             radius = self.radii[i] * self.size_factor * view.focal / depth[i]
-            if self.is_hole[i] and self.disk_drawn and self.system.names[i] == self.hole.name:
+            main_hole = self.hole is not None and self.system.names[i] == self.hole.name
+            if self.is_hole[i] and main_hole and self.disk_drawn:
                 radius = PHOTON_RING * self.radii[i] * view.focal / depth[i]   # drawn with its disk
+            elif self.is_hole[i] and not main_hole:   # a small hole, with its own little disk
+                horizon = max(self.radii[i] * self.size_factor * view.focal / depth[i], 1.0)
+                radius = self.draw_small_hole(view, i, cam[i], horizon)
             elif self.is_hole[i]:                      # a black disk (the horizon) inside its photon ring
                 horizon = max(self.radii[i] * view.focal / depth[i], 2.0)
                 pygame.draw.circle(self.screen, (0, 0, 0), (int(x), int(y)), int(horizon))
@@ -1557,12 +1628,28 @@ class App:
                     self.screen.blit(glow, (int(x - m), int(y - m)), special_flags=pygame.BLEND_RGB_ADD)
                     self.screen.blit(core, (int(x - n), int(y - n)))
                 else:
-                    sprite, n = self.sprites.planet(radius, colour, self.lights_for(i, cam))
+                    look = self.looks[i]
+                    reach = radius * (float(look.rings[0][-1]) if look is not None and look.rings is not None else 1.0)
+                    width, height = self.screen.get_size()
+                    if x + reach < 0 or x - reach > width or y + reach < 0 or y - reach > height:
+                        continue                       # off the screen: don't spend time drawing it
+                    sprite, n = self.planet_sprite(i, radius, view, cam)
                     self.screen.blit(sprite, (int(x - n), int(y - n)))
+                    radius = 0.8 * n                   # rings reach further out: keep the label clear of them
             if self.show_labels:
                 label = self.label(self.system.names[i], self.colours[i])
                 reach = 0.75 * radius if self.is_hole[i] else radius     # tuck labels in against a big ring
                 self.screen.blit(label, (int(x + reach + 4), int(y - reach - label.get_height() + 4)))
+
+    def planet_sprite(self, i: int, radius: float, view: View, cam: np.ndarray) -> tuple[pygame.Surface, int]:
+        """Body i as a planet ``radius`` pixels across its radius: its surface turning about its tilted
+        axis (see planets.orientation), its clouds drifting, lit by the stars round it."""
+        look = self.looks[i] or planets.look("", tuple(self.colours[i]))
+        lean = zlib.crc32(self.system.names[i].encode()) % 360          # which way its axis leans: fixed per planet
+        axis, prime = planets.orientation(look, self.system.t, lean)
+        clouds = 0.12 * 2.0 * math.pi * self.system.t / (look.day * DAY * planets.SPIN_SLOWDOWN)
+        return self.sprites.planet(radius, look, view.rotation @ axis, view.rotation @ prime,
+                                   self.lights_for(i, cam), clouds)
 
     def draw_flashes(self, view: View) -> None:
         """An expanding glow and shock ring where each recent collision happened."""

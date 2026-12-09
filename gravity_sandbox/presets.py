@@ -31,6 +31,7 @@ class Body:
     radius: float = 0.0            # real physical radius [m], used for collisions
     white_dwarf: bool = False      # two white dwarfs merging past 1.44 Suns explode as a supernova
     black_hole: bool = False       # drawn as a black shadow; ``radius`` is its event horizon
+    surface: str = ""              # what a planet's surface looks like: one of planets.KINDS (or rocky)
 
 
 @dataclass
@@ -106,7 +107,7 @@ def solar_system(snapshot: dict | None = None) -> Preset:
         position = tuple(c * 1e3 for c in state["position_km"])
         velocity = tuple(c * 1e3 for c in state["velocity_km_s"])
         bodies.append(Body(name, gm_km3 * 1e9 / G, position, velocity, colour, radius_au * AU, name == "Sun",
-                           radius_km * 1e3))
+                           radius_km * 1e3, surface="" if name == "Sun" else name.lower()))
     date = snapshot["epoch"].split()[0]
     return Preset(
         name=f"Solar system (JPL Horizons, {date})",
@@ -190,21 +191,22 @@ def supernova_finale() -> Preset:
         Body("White dwarf B", m_b, (separation * m_a / total, 0.0, 0.0), (0.0, v_rel * m_a / total, 0.0),
              (238, 242, 255), star_size, True, 6.97e6, white_dwarf=True),
     ]
-    # name, orbit radius [AU], tilt [deg], starting angle [deg], colour, display radius [AU]
+    # name, orbit radius [AU], tilt [deg], starting angle [deg], colour, display radius [AU], surface
     planets = [
-        ("Aqua", 1.9, 0, 0, (110, 220, 220), 0.045),
-        ("Amber", 2.6, 8, 140, (255, 180, 90), 0.05),
-        ("Violet", 3.4, -14, 250, (190, 140, 255), 0.05),
-        ("Rose", 4.3, 22, 60, (255, 140, 170), 0.055),
-        ("Ice", 5.4, -6, 200, (180, 215, 255), 0.06),
+        ("Aqua", 1.9, 0, 0, (110, 220, 220), 0.045, "ocean world"),
+        ("Amber", 2.6, 8, 140, (255, 180, 90), 0.05, "desert world"),
+        ("Violet", 3.4, -14, 250, (190, 140, 255), 0.05, "gas giant"),
+        ("Rose", 4.3, 22, 60, (255, 140, 170), 0.055, "cloud world"),
+        ("Ice", 5.4, -6, 200, (180, 215, 255), 0.06, "ice world"),
     ]
-    for name, r_au, tilt_deg, angle_deg, colour, size_au in planets:
+    for name, r_au, tilt_deg, angle_deg, colour, size_au, surface in planets:
         r, v = r_au * AU, circular_velocity(total, r_au * AU)
         angle, incline = math.radians(angle_deg), math.radians(tilt_deg)
         position = (r * math.cos(angle), r * math.sin(angle), 0.0)
         velocity = (-v * math.sin(angle) * math.cos(incline), v * math.cos(angle) * math.cos(incline),
                     v * math.sin(incline))                  # circular orbit tilted about the starting direction
-        bodies.append(Body(name, 5.9722e24, position, velocity, colour, size_au * AU, radius=R_EARTH))
+        bodies.append(Body(name, 5.9722e24, position, velocity, colour, size_au * AU, radius=R_EARTH,
+                           surface=surface))
 
     return Preset(
         name="Supernova finale",
@@ -237,8 +239,8 @@ def black_hole() -> Preset:
     """Sagittarius A*, the 4.3-million-Sun black hole at the centre of our galaxy, and a few
     unlucky neighbours, all on relativistic orbits (see physics.BlackHole):
 
-      Pulsar              a neutron star on a tight orbit whose closest point swings round
-                          by about 70 degrees each lap, tracing a rosette.
+      Pulsar              a neutron star whose closest point swings round by about 23
+                          degrees each lap, tracing a rosette.
       Stellar black hole  on a "zoom-whirl" orbit: it whips round the hole several times
                           close in, then zooms out, again and again.
       S-star              a Sun-like star on a gentler, slowly precessing orbit.
@@ -254,12 +256,13 @@ def black_hole() -> Preset:
     bodies = [Body("Sagittarius A*", m_hole, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (255, 170, 90), r_s,
                    radius=r_s, black_hole=True)]
 
-    position, velocity = apoapsis_start(gm, 8 * r_s, 40 * r_s, 0, 15)
+    # The pulsar and the S-star stay outside the accretion disk the viewer draws (out to 14 r_s).
+    position, velocity = apoapsis_start(gm, 18 * r_s, 48 * r_s, 0, 15)
     bodies.append(Body("Pulsar", 1.4 * M_SUN, position, velocity, (170, 210, 255), 0.5 * r_s, True, 1.2e4))
-    position, velocity = apoapsis_start(gm, 2.07 * r_s, 45 * r_s, 120, -25)     # just outside the separatrix
+    position, velocity = apoapsis_start(gm, 2.07 * r_s, 50 * r_s, 120, -25)     # just outside the separatrix
     bodies.append(Body("Stellar black hole", 10 * M_SUN, position, velocity, (185, 130, 255), 0.5 * r_s,
                        radius=schwarzschild_radius(10 * M_SUN), black_hole=True))
-    position, velocity = apoapsis_start(gm, 20 * r_s, 60 * r_s, 230, 35)
+    position, velocity = apoapsis_start(gm, 30 * r_s, 56 * r_s, 230, 35)
     bodies.append(Body("S-star", M_SUN, position, velocity, (255, 210, 150), 0.5 * r_s, True, R_SUN))
 
     r0, angle = 150 * r_s, math.radians(300)                # falls in with 60% of the angular momentum needed
@@ -283,12 +286,12 @@ def black_hole() -> Preset:
         bodies=bodies,
         dt_max=120.0,
         days_per_second=4 / 24,                            # four hours a second
-        view_distance=4.0 * AU,
+        view_distance=7.0 * AU,
         description="Relativistic orbits round a 4.3-million-Sun black hole. Watch the Sun-like star come in...",
         black_hole="Sagittarius A*",
         trail_length=1800,
         accretion_disk=True,
-        view_pitch=12.0,                                   # low, to see the disk bent over the shadow
+        view_pitch=15.0,                                   # low, to see the disk bent over the shadow
     )
 
 

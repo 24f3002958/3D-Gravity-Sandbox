@@ -7,7 +7,7 @@ import pytest
 pygame = pytest.importorskip("pygame")
 
 from gravity_sandbox import physics  # noqa: E402
-from gravity_sandbox.units import DAY  # noqa: E402
+from gravity_sandbox.units import AU, DAY  # noqa: E402
 
 
 @pytest.fixture
@@ -27,6 +27,24 @@ def test_every_offline_preset_draws(app):
             app.step_frame()
         assert np.all(np.isfinite(app.system.x))
         assert app.trails.count == 10
+        planets = [look for look, star, hole in zip(app.looks, app.is_star, app.is_hole) if not star and not hole]
+        assert all(look is not None for look in planets)           # every planet has a surface to draw
+
+
+def test_the_stellar_black_hole_gets_a_small_bluish_purple_disk(app):
+    from gravity_sandbox.app import View
+
+    app.handle_key(pygame.K_5)
+    app.step_frame()
+    view = View(app.camera, app.screen.get_size())
+    k = app.system.names.index("Stellar black hole")
+    x, y = view.to_screen(view.to_camera(app.system.x[k:k + 1] / AU)[0])
+    app.screen.fill((0, 0, 0))
+    app.draw_bodies(view, app.system.x / AU)
+    near = pygame.surfarray.array3d(app.screen)[int(x) - 30:int(x) + 30, int(y) - 30:int(y) + 30].reshape(-1, 3)
+    lit = near[near.max(axis=1) > 100].astype(int)
+    assert len(lit) > 30 and np.mean(lit[:, 2] > lit[:, 0]) > 0.8      # bright, and bluer than it is red
+    assert max(app.screen.get_at((round(x), round(y)))[:3]) < 100       # its shadow in the middle
 
 
 def test_keys_1_to_5_pick_the_scenes_in_order(monkeypatch):
