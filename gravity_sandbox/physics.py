@@ -340,6 +340,104 @@ def apply_inspiral(s: System, inspiral: Inspiral, dt: float) -> tuple[int, int] 
 
 # --------------------------------------------------------------------------- supernova debris
 
+def random_field(rng: np.random.Generator, waves: int, frequency: float, dims: int = 1):
+    """A smooth random function of direction: a sum of ``waves`` random plane waves of about
+    ``frequency`` cycles per radian / 2 pi, returning ``dims`` values per direction (about -1 to 1)."""
+    k = rng.normal(size=(waves, 3)) * frequency
+    phase = rng.uniform(0.0, 2.0 * math.pi, waves)
+    amplitude = rng.normal(size=(waves, dims)) / math.sqrt(waves)
+    return lambda points: np.sin(points @ k.T + phase) @ amplitude
+
+
+def cell_walls(count: int, seeds: np.ndarray, rng: np.random.Generator, width: float = 0.015,
+               wiggle: float = 0.07) -> tuple[np.ndarray, np.ndarray]:
+    """``count`` directions (unit vectors) on the walls between the cells round each of ``seeds``
+    (the edges of a Voronoi diagram on the sky, like the cell edges of Worley noise), and which
+    wall each one is on (one number per pair of neighbouring cells).
+
+    Points are tried on the great circle halfway between two neighbouring seeds, within
+    ``width`` / 2 radians of it, and kept if no other seed is nearer. A smooth random warp then
+    bends the walls by up to about ``wiggle`` radians, so they look like filaments rather than
+    a tiling."""
+    reach = 2.6 * math.sqrt(4.0 / len(seeds))                          # neighbours are about this close
+    i, j = np.nonzero(np.triu(seeds @ seeds.T > math.cos(reach), 1))
+    warp = [random_field(rng, 8, 5.0, 3), random_field(rng, 8, 14.0, 3)]
+    found, pairs, total = [], [], 0
+    while total < count:
+        n = 3 * (count - total) + 100
+        k = rng.integers(0, len(i), n)
+        a, b = seeds[i[k]], seeds[j[k]]
+        middle = a + b
+        middle /= np.linalg.norm(middle, axis=1, keepdims=True)
+        normal = a - b
+        normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+        along = rng.uniform(-0.6 * reach, 0.6 * reach, n)[:, None]
+        w = (np.cos(along) * middle + np.sin(along) * np.cross(normal, middle)
+             + rng.uniform(-0.5 * width, 0.5 * width, n)[:, None] * normal)
+        w /= np.linalg.norm(w, axis=1, keepdims=True)
+        dots = w @ seeds.T
+        own = np.minimum(dots[np.arange(n), i[k]], dots[np.arange(n), j[k]])
+        dots[np.arange(n), i[k]] = dots[np.arange(n), j[k]] = -2.0
+        keep = dots.max(axis=1) < own                                  # no other seed is nearer
+        found.append(w[keep])
+        pairs.append(k[keep])
+        total += int(keep.sum())
+    w, pair = np.concatenate(found)[:count], np.concatenate(pairs)[:count]
+    c = w - wiggle * warp[0](w) - 0.4 * wiggle * warp[1](w)             # bend the walls
+    walls = np.unique(pair, return_inverse=True)[1].ravel()
+    return c / np.linalg.norm(c, axis=1, keepdims=True), walls
+
+
+def filament_directions(count: int, cells: int, rng: np.random.Generator, cage: float = 0.75,
+                        fingers: float = 0.1, stretch: tuple[float, float, float] = (1.35, 1.0, 0.92)
+                        ) -> tuple[np.ndarray, np.ndarray]:
+    """Directions (unit vectors) for ``count`` speed-sorted fragments strung out into filaments like
+    those of the Crab Nebula, and which filament each one is on (-1 for the loose ones).
+
+    The Crab's filaments are a cage round its outer layers, with fingers reaching in from it:
+      cage     fragments in the outer layers (by speed) sit on the walls between ``cells`` random
+               cells covering the sky (see cell_walls), each wall a filament. The faster ones go
+               where a smooth random bulge is biggest, so the fragments along a wall have similar
+               speeds (it stays a thin strand as the cloud expands, instead of smearing out along
+               the line of sight) and the cage's outline comes out lumpy, with bays and lobes.
+      fingers  short, nearly straight strands rooted on the cage, pointing outwards across a range
+               of speeds, like the Rayleigh-Taylor fingers of real supernova remnants.
+    ``cage`` and ``fingers`` are the shares of fragments on each kind where they can be; the rest,
+    including the slow middle and the fast tail, are loose. The directions are then squashed
+    towards the x axis by ``stretch`` (the outer debris more), so the cloud is oval, like the Crab.
+    Only directions are chosen here: every fragment keeps its speed.
+    """
+    rank = np.arange(count) / max(count - 1, 1)
+    kind = rng.random(count)
+    directions = rng.normal(size=(count, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    strands = np.full(count, -1)
+    seeds = rng.normal(size=(cells, 3))
+    seeds /= np.linalg.norm(seeds, axis=1, keepdims=True)
+    on_cage = np.flatnonzero((kind < cage) & (rank > 0.55) & (rank < 0.93))
+    points, walls = cell_walls(len(on_cage), seeds, rng)
+    order = np.argsort(random_field(rng, 8, 2.5)(points)[:, 0])        # slowest where the bulge is least
+    directions[on_cage], strands[on_cage] = points[order], walls[order]
+    first_finger = int(walls.max()) + 1 if len(walls) else 0
+    n = cells // 2
+    base = points[rng.integers(0, len(points), n)] if len(points) else directions[rng.integers(0, count, n)]
+    start = rng.uniform(0.45, 0.75, n)                                 # the range of speed ranks each finger spans
+    end = np.minimum(start + rng.uniform(0.12, 0.25, n), 0.95)
+    bend, width = 0.06 * rng.normal(size=(n, 3)), rng.uniform(0.004, 0.010, n)
+    on_fingers = np.flatnonzero((kind >= cage) & (kind < cage + fingers))
+    q = rank[on_fingers]
+    covers = (start <= q[:, None]) & (q[:, None] <= end)              # the fingers that reach each one's speed
+    has = covers.any(axis=1)
+    finger = (rng.random(covers.shape) * covers).argmax(axis=1)[has]  # one of them, at random
+    along = ((q[has] - start[finger]) / (end[finger] - start[finger]))[:, None]
+    directions[on_fingers[has]] = (base[finger] + along * bend[finger]
+                                   + width[finger, None] * rng.normal(size=(len(finger), 3)))
+    strands[on_fingers[has]] = first_finger + finger
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    directions *= 1.0 + (np.asarray(stretch) - 1.0) * (0.4 + 0.6 * rank)[:, None]
+    return directions / np.linalg.norm(directions, axis=1, keepdims=True), strands
+
+
 @dataclass
 class Ejecta:
     """Debris from a supernova coasting outward, and the pull it still has on everything else.
@@ -362,24 +460,32 @@ class Ejecta:
     mass: float                  # total debris mass [kg]
     directions: np.ndarray       # (P, 3) unit vectors, one per fragment
     speeds: np.ndarray           # (P,) fragment speeds [m/s], sorted
+    strands: np.ndarray | None = None   # (P,) which filament each fragment is on (-1: none), if any
 
     @classmethod
     def from_explosion(cls, centre, drift, start: float, mass: float, energy: float, fragments: int,
-                       rng: np.random.Generator, clumps: int = 0) -> "Ejecta":
+                       rng: np.random.Generator, clumps: int = 0, filaments: int = 0) -> "Ejecta":
         """Debris with kinetic energy ``energy`` [J]. With ``clumps`` > 0, most fragments are
-        bunched into that many knots, like the clumpy debris seen in real supernova remnants."""
+        bunched into that many knots, like the clumpy debris seen in real supernova remnants.
+        With ``filaments`` > 0, most are strung out along thin filaments instead, like those of
+        the Crab Nebula: a cage of cell walls round the outer layers, ``filaments`` cells across
+        the sky, with fingers reaching out from it (see filament_directions). Either way only the
+        directions change: the speeds, and so the pull on everything else, are the same."""
         v_e = math.sqrt(energy / (6.0 * mass))
         speeds = np.sort(rng.gamma(3.0, v_e, fragments))      # mass per speed ~ v^2 exp(-v / v_e)
         directions = rng.normal(size=(fragments, 3))
+        strands = None
         if clumps:
             knots = rng.normal(size=(clumps, 3))
             knots /= np.linalg.norm(knots, axis=1, keepdims=True)
             bunched = rng.random(fragments) < 0.7
             directions[bunched] = (knots[rng.integers(0, clumps, bunched.sum())]
                                    + 0.18 * rng.normal(size=(bunched.sum(), 3)))
+        if filaments:
+            directions, strands = filament_directions(fragments, filaments, rng)
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         return cls(np.array(centre, dtype=float), np.array(drift, dtype=float), float(start), float(mass),
-                   directions, speeds)
+                   directions, speeds, strands)
 
     def age(self, t: float) -> float:
         return max(t - self.start, 0.0)

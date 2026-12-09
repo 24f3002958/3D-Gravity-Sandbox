@@ -99,3 +99,24 @@ def test_supernova_finale_runs_on_schedule_and_sets_the_planets_free():
     # The blast passes in hours, long before the orbits can bend much, then they coast in straight lines.
     assert np.allclose(np.linalg.norm(system.v, axis=1), speeds, rtol=5e-3)
     assert np.all(np.linalg.norm(system.x - event.position, axis=1) > distances)      # all heading away
+
+
+def test_filament_debris_keeps_the_same_speeds_strung_out_into_thin_strands():
+    """Stringing the debris out like the Crab Nebula's filaments only moves it round the sky: the
+    speeds, and so the pull on everything else, are exactly those of the plain cloud. Each filament
+    is thin and its fragments have nearly the same speed, so it stays a strand as the cloud expands."""
+    args = (np.zeros(3), np.zeros(3), 0.0, 1.8 * M_SUN, ENERGY, 30_000)
+    plain = physics.Ejecta.from_explosion(*args, np.random.default_rng(3))
+    strung = physics.Ejecta.from_explosion(*args, np.random.default_rng(3), filaments=120)
+    assert np.array_equal(plain.speeds, strung.speeds)
+    assert np.allclose(np.linalg.norm(strung.directions, axis=1), 1.0)
+    on = strung.strands >= 0
+    assert 0.3 < on.mean() < 0.9
+    spread, speed_spread = [], []
+    for k in np.unique(strung.strands[on]):
+        d, v = strung.directions[strung.strands == k], strung.speeds[strung.strands == k]
+        if len(d) >= 10:
+            spread.append(1.0 - np.linalg.norm(d.mean(axis=0)))    # 0 if they all point the same way
+            speed_spread.append(v.std() / v.mean())
+    assert len(spread) > 100 and np.median(spread) < 0.01
+    assert np.median(speed_spread) < 0.1 < strung.speeds.std() / strung.speeds.mean()

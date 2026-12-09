@@ -21,7 +21,7 @@ import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
 from . import physics, presets  # noqa: E402
-from .units import AU, DAY, M_CHANDRASEKHAR, M_SUN, YEAR  # noqa: E402
+from .units import AU, C_LIGHT, DAY, M_CHANDRASEKHAR, M_SUN, YEAR  # noqa: E402
 
 FPS = 60
 MAX_STEPS_PER_FRAME = 250        # physics steps per frame before the sim runs slower than asked
@@ -50,22 +50,39 @@ PRESET_KEYS = {
 
 DEBRIS_FRAGMENTS = 400           # pieces a star is torn into by a black hole's tides
 PHOTON_RING = 2.6                # apparent edge of a black hole's shadow, in horizon radii (3 sqrt(3) / 2)
+# The accretion disk round the scene's black hole (only drawn: it isn't part of the physics). Every ray
+# of light is bent the way general relativity says (see photon_paths), so the far side of the disk shows
+# above and below the shadow, as in the famous renderings of black holes.
+DISK_INNER = 3.0                 # [r_s] the disk's inner edge: the innermost stable circular orbit...
+DISK_OUTER = 14.0                # ...and its outer edge
+DISK_TILT = 18.0                 # [degrees] the disk's tilt from the grid plane, about the y axis
+DISK_SPIN = 0.01                 # the disk turns this much as fast as its gas really orbits, so its streaks show
+DISK_SHEAR = 2.5                 # [radians per e-fold of radius] its streaks start as trailing spirals
+DISK_BEAMING = 1.3               # brightness goes as g^this (g: Doppler and gravitational shift; 4 would be real)
+DISK_COLOURS = ((0.15, (50, 20, 14)), (0.35, (140, 68, 40)), (0.55, (200, 125, 82)),   # by temperature,
+                (0.75, (228, 176, 136)), (0.95, (244, 222, 200)), (1.2, (255, 247, 238)), # relative to the
+                (1.5, (226, 236, 255)))                                                   # inner edge's
+HOLE_HAZE = (70, 36, 24)         # the warm glow round the hole and its disk
+RING_GLOW = (255, 225, 190)      # the thin photon ring round the shadow
+DISK_SCALE = 1.5                 # the disk is drawn at 1/1.5 of the screen's resolution or coarser...
+DISK_BUDGET = 200000             # ...so that its box covers at most this many of those pixels
 
 SUPERNOVA_ENERGY = 1.5e44        # kinetic energy of the debris [J] (about 10^51 erg, typical of Type Ia)
-SUPERNOVA_FRAGMENTS = 12000      # pieces of debris, each drawn as a tiny point of light
-SUPERNOVA_CLUMPS = 90
+SUPERNOVA_FRAGMENTS = 30000      # pieces of debris, each drawn as a tiny point of light...
+SUPERNOVA_FILAMENTS = 120        # ...most of them strung out along filaments: the walls between this many cells
+FILAMENT_HALO = 2.6              # the glow round the filaments: their light, spread over a few pixels
 SUPERNOVA_DAYS = 330             # how long the glowing debris is drawn [days]
-SPARK_GAIN = 1.0                 # brightness of each point of debris
-NOVA_GLOW = (220, 205, 214)      # the supernova's glow at its brightest: a blush white...
-NOVA_GLOW_SIZE = 0.45            # ...reaching out this far, in units of the debris' half-mass radius
+SPARK_GAIN = 1.3                 # brightness of each point of debris on a filament...
+LOOSE_SPARK_GAIN = 0.32          # ...and of the loose ones in between
+NOVA_GLOW = (100, 150, 190)      # the supernova's glow at its brightest: a pale cyan-white...
+NOVA_GLOW_SIZE = 1.7             # ...reaching out this far, in units of the debris' half-mass radius
 GLOW_STEPS = 1024                # the glow's brightness (1 - r)^2, looked up by r^2 in this many steps
 GLOW_FALLOFF = (np.clip(1.0 - np.sqrt(np.arange(2 * GLOW_STEPS + 2) / GLOW_STEPS), 0.0, 1.0) ** 2).astype(np.float32)
-BLAST_RING = (175, 180, 245)     # the faint ring marking the blast front: periwinkle
-SMOKE_PUFFS = 60                 # soft puffs of smoke billowing out with the debris
+BLAST_RING = (205, 125, 95)      # the faint ring marking the blast front: dusky orange
+SMOKE_PUFFS = 32                 # soft puffs of glowing gas drifting out with the debris
 SMOKE_TEXTURES = 4               # different puff shapes
-SMOKE_SHADE = 0.5                # smoke colours: half-way from each pastel to its deeper shade
-SMOKE_LIGHT = (0.85, 0.35)       # the smoke's brightness is a + b x the supernova's (over 1, it glows)
-SMOKE_SCALE = 4.0                # smoke and glow are drawn at 1/4 of the screen's resolution or coarser...
+SMOKE_LIGHT = (0.85, 0.35)       # the gas's brightness is a + b x the supernova's (over 1, it glows)
+SMOKE_SCALE = 5.0                # smoke and glow are drawn at 1/5 of the screen's resolution or coarser...
 SMOKE_BUDGET = 40000             # ...so that the puffs cover at most this many of those coarse pixels
 BLAST_SECONDS = 12.0             # slow motion: real seconds for the blast to sweep past the planets
 SCREEN_FLASH_FRAMES = 22
@@ -81,21 +98,35 @@ TEMPERATURE_COLOURS = [
     (3000.0, (255, 0, 0)),
     (2000.0, (85, 0, 0)),
 ]
-# Supernova debris colours, in pastels. Every fragment glows white while it's hot, cools to its own
-# pastel, and the coolest debris (the fast outer edge of the cloud) cools on to a deeper shade of it.
-# The sky is split into patches, one pastel each, so the cloud shows soft regions of colour.
-DEBRIS_WHITE = (255, 255, 255)
-DEBRIS_PASTELS = (                            # (pastel, deeper shade at the cool edge)
-    ((0xCA, 0xE3, 0xEB), (0x8F, 0xC1, 0xE3)),   # icy blue  #cae3eb, deeper #8fc1e3
-    ((0xD4, 0xC2, 0xF7), (0xA6, 0x8C, 0xEC)),   # lavender  #d4c2f7, deeper #a68cec
-    ((0xF9, 0xC0, 0xD8), (0xEC, 0x8F, 0xBA)),   # pink      #f9c0d8, deeper #ec8fba
-    ((0xFF, 0xCD, 0xBA), (0xF2, 0x98, 0x8A)),   # peach     #ffcdba, deeper #f2988a
-    ((0xBE, 0xEE, 0xE4), (0x7A, 0xD2, 0xC8)),   # mint      #beeee4, deeper #7ad2c8
+# Supernova colours, after the Hubble image of the Crab Nebula: a pale cyan-blue glow inside, and
+# filaments of white, cyan, yellow-green, orange and rust red, redder towards the edge. (The Crab is
+# a different kind of remnant: its blue glow comes from the pulsar at its heart, which a Type Ia
+# doesn't leave behind. Only the colours are borrowed.)
+FILAMENT_COLOURS = np.array([
+    (226, 234, 240),                          # white
+    (130, 200, 228),                          # cyan
+    (112, 192, 178),                          # teal
+    (186, 210, 132),                          # yellow-green
+    (234, 156, 92),                           # orange
+    (208, 104, 60),                           # rust
+    (178, 62, 44),                            # red
+], dtype=np.float32)
+FILAMENT_MIX = (                              # how often each of those turns up on a filament, from the
+    (0.0, (4, 4, 2, 2, 1, 0, 0)),             # slow middle of the cloud (0) to its fast edge (1)
+    (0.4, (2, 2, 2, 3, 2, 1, 0)),
+    (0.65, (0, 1, 1, 3, 4, 3, 1)),
+    (1.0, (0, 0, 0, 2, 3, 5, 4)),
 )
-DEBRIS_HOT_WHITE = 0.3                        # hot fragments glow a third of the way from their pastel to white
-DEBRIS_PATCHES = 12                           # patches of colour across the sky
-DEBRIS_MIXED = 0.25                           # share of the fragments that take a random pastel instead
-DEBRIS_STOPS = (6500.0, 9000.0, 12000.0)      # [K] deeper shade at or below, pastel, whitened at or above
+LOOSE_COLOURS = ((0.0, (150, 215, 240)), (0.45, (110, 180, 205)), (0.7, (150, 118, 95)), (1.0, (170, 95, 65)))
+SMOKE_TINTS = np.array([                      # the glowing gas: cyan-blue inside, teal, olive and rust further out
+    (80, 160, 210),
+    (90, 150, 140),
+    (130, 120, 70),
+    (150, 75, 50),
+], dtype=np.float32)
+SMOKE_MIX = ((0.0, (1, 0, 0, 0)), (0.45, (3, 2, 1, 0)), (0.7, (0, 1, 2, 3)), (1.0, (0, 0, 1, 4)))
+DEBRIS_HOT_WHITE = 0.55                       # hot debris glows this far from its colour towards white...
+DEBRIS_STOPS = (9000.0, 13000.0)              # [K] ...from none at the first temperature to all of it at the second
 
 COLLISION_MODES = ("real size", "drawn size", "off")
 COLLISION_HELP = {
@@ -177,13 +208,16 @@ def covered_pixels(x: float, y: float, r: float, w: int, h: int) -> tuple[int, i
 
 def plot_points(surface: pygame.Surface, xy: np.ndarray, colours: np.ndarray) -> None:
     """Single-pixel points at positions ``xy`` in RGB ``colours`` (0-255). Where points share a pixel,
-    the last one shows, so a dense crowd of pastel points stays pastel instead of adding up to white."""
+    the last one shows, so a dense crowd of coloured points keeps its colour instead of adding up to white."""
     width, height = surface.get_size()
     with np.errstate(invalid="ignore"):
-        x, y = np.rint(xy).T
+        x, y = np.rint(xy[:, 0]), np.rint(xy[:, 1])
         inside = (x >= 0) & (x < width) & (y >= 0) & (y < height)      # also drops NaNs
-    pixels = pygame.surfarray.pixels3d(surface)
-    pixels[x[inside].astype(np.intp), y[inside].astype(np.intp)] = np.minimum(colours[inside], 255.0)
+    rgb = np.minimum(colours[inside], 255.0).astype(np.uint32)
+    r, g, b, _ = surface.get_shifts()
+    pixels = pygame.surfarray.pixels2d(surface)      # one 32-bit write per point: quicker than three
+    pixels[x[inside].astype(np.intp), y[inside].astype(np.intp)] = \
+        (rgb[:, 0] << r) | (rgb[:, 1] << g) | (rgb[:, 2] << b) | surface.get_masks()[3]
     del pixels                                       # unlocks the surface
 
 
@@ -198,22 +232,29 @@ def temperature_colour(kelvin: np.ndarray) -> np.ndarray:
     return np.stack([np.interp(x, log_t, rgb[:, k]) for k in range(3)], axis=-1)
 
 
-def pastel_shades(pastel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(pastel, deeper shade) RGB arrays, float32, for indices into DEBRIS_PASTELS."""
-    palette = np.array(DEBRIS_PASTELS, dtype=np.float32)                   # (pastels, 2, 3)
-    return palette[:, 0][pastel], palette[:, 1][pastel]
+def colour_ramp(x: np.ndarray, stops) -> np.ndarray:
+    """RGB (float32) for each x, blended linearly between ``stops``: ((x, (r, g, b)), ...)."""
+    xs = [s for s, _ in stops]
+    return np.stack([np.interp(x, xs, [c[k] for _, c in stops]) for k in range(3)], axis=-1).astype(np.float32)
 
 
-def debris_colour(kelvin: np.ndarray, soft: np.ndarray, deep: np.ndarray) -> np.ndarray:
-    """RGB (0-255 floats) for supernova fragments at these temperatures, each cooling to its own pastel
-    ``soft`` and then its deeper shade ``deep`` (see pastel_shades). Blended in log T along DEBRIS_STOPS:
-    the deeper shade, then the pastel, then the pastel whitened by DEBRIS_HOT_WHITE."""
-    edge_t, pastel_t, hot_t = np.log(DEBRIS_STOPS).astype(np.float32)
-    x = np.log(np.asarray(kelvin, dtype=np.float32))
-    to_pastel = np.clip((x - edge_t) / (pastel_t - edge_t), 0.0, 1.0)[:, None]
-    to_hot = np.clip((x - pastel_t) / (hot_t - pastel_t), 0.0, 1.0)[:, None]
-    whiter = np.float32(DEBRIS_HOT_WHITE) * (np.array(DEBRIS_WHITE, dtype=np.float32) - soft)
-    return deep + to_pastel * (soft - deep) + to_hot * whiter
+def pick_by_mix(x: float, mix, rng: np.random.Generator) -> int:
+    """A random index, weighted by the weights in ``mix`` ((x, weights), ...) interpolated at ``x``."""
+    weights = np.array([np.interp(x, [s for s, _ in mix], [w[k] for _, w in mix]) for k in range(len(mix[0][1]))])
+    return int(rng.choice(len(weights), p=weights / weights.sum()))
+
+
+def debris_whiteness(log_kelvin: np.ndarray) -> np.ndarray:
+    """0 to 1: how far towards its whitest a fragment at this temperature (as log K) glows (DEBRIS_STOPS)."""
+    cool_t, hot_t = np.log(DEBRIS_STOPS).astype(np.float32)
+    return np.clip((log_kelvin - cool_t) * np.float32(1.0 / (hot_t - cool_t)), 0.0, 1.0)
+
+
+def debris_colour(kelvin: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """RGB (0-255 floats) for supernova fragments of colour ``base`` at these temperatures: whitened by
+    up to DEBRIS_HOT_WHITE while they're hot, their own colour once they've cooled."""
+    hot = debris_whiteness(np.log(np.asarray(kelvin, dtype=np.float32)))[:, None]
+    return base + hot * np.float32(DEBRIS_HOT_WHITE) * (np.float32(255.0) - base)
 
 
 def value_noise(rng: np.random.Generator, cells: int, size: int) -> np.ndarray:
@@ -239,6 +280,12 @@ def smoke_textures(rng: np.random.Generator, count: int = SMOKE_TEXTURES, size: 
         puff = np.clip(body * (0.2 + 1.6 * noise) - 0.3, 0.0, None)      # the noise eats into the edges
         puffs.append((puff / puff.max()) ** 1.3)                           # thin edges thinner: less haze
     return np.array(puffs, dtype=np.float32)
+
+
+def glow_colour(age_days: float) -> np.ndarray:
+    """The supernova's glow: white-hot at first, settling to NOVA_GLOW's pale cyan over the first weeks."""
+    cyan = np.array(NOVA_GLOW, dtype=np.float32)
+    return cyan + np.float32(0.8 * math.exp(-age_days / 4.0)) * (np.float32(255.0) - cyan)
 
 
 def smoke_opacity(age_days: float) -> float:
@@ -269,6 +316,82 @@ def supernova_fade(age_days: float) -> float:
     """1, then fading to 0 near SUPERNOVA_DAYS so the debris disappears smoothly."""
     late = max(age_days - (SUPERNOVA_DAYS - 110.0), 0.0)
     return math.exp(-(late / 60.0) ** 2)
+
+
+# --------------------------------------------------------------------------- black hole look
+
+@dataclass
+class PhotonPaths:
+    """How light bends round a non-spinning black hole, worked out once (in horizon radii r_s).
+
+    A ray coming in from far away with impact parameter b (its distance of closest approach if it
+    went straight) stays in one plane through the hole. Its distance r there, as a function of the
+    angle psi it has swept round the hole since it came in, follows the Schwarzschild orbit
+    equation for light, u'' + u = (3/2) u^2 with u = r_s / r. Rays with b below 3 sqrt(3) / 2
+    (about 2.6) fall in; the rest swing round and leave, the closer ones looping right round.
+    ``u[i, j]`` is u for impact parameter ``b[i]`` at psi = j * ``step``; rays that have fallen in
+    hold u = 1 from then on and rays that have left hold u = 0.
+    """
+
+    b: np.ndarray
+    step: float
+    u: np.ndarray
+
+    @classmethod
+    def compute(cls, b_max: float, count: int = 1024, psi_max: float = 3.0 * math.pi,
+                samples: int = 1400, substeps: int = 2) -> "PhotonPaths":
+        b = np.linspace(b_max / count, b_max, count)
+        u, du = np.zeros(count), 1.0 / b                   # u' = 1/b far away: a straight line at distance b
+        table = np.zeros((count, samples + 1), dtype=np.float32)
+        h = psi_max / samples / substeps
+        done = np.zeros(count, dtype=bool)
+        for j in range(samples):
+            for _ in range(substeps):                       # 4th-order Runge-Kutta on (u, u')
+                k1u, k1v = du, 1.5 * u * u - u
+                u2, v2 = u + 0.5 * h * k1u, du + 0.5 * h * k1v
+                k2u, k2v = v2, 1.5 * u2 * u2 - u2
+                u3, v3 = u + 0.5 * h * k2u, du + 0.5 * h * k2v
+                k3u, k3v = v3, 1.5 * u3 * u3 - u3
+                u4, v4 = u + h * k3u, du + h * k3v
+                k4u, k4v = v4, 1.5 * u4 * u4 - u4
+                live = ~done
+                u = np.where(live, u + h / 6.0 * (k1u + 2 * k2u + 2 * k3u + k4u), u)
+                du = np.where(live, du + h / 6.0 * (k1v + 2 * k2v + 2 * k3v + k4v), du)
+                fell, left = live & (u >= 1.0), live & (u <= 0.0) & (j > 0)
+                u[fell], u[left] = 1.0, 0.0
+                done |= fell | left
+            table[:, j + 1] = u
+        return cls(b, psi_max / samples, table)
+
+    def lookup(self, b: np.ndarray, psi: np.ndarray) -> np.ndarray:
+        """u at impact parameters ``b`` and swept angles ``psi`` (bilinear; 0, gone, past the table)."""
+        fb = np.clip(b / self.b[0] - 1.0, 0.0, len(self.b) - 1.001)
+        fp = psi / self.step
+        inside = (fp >= 0) & (fp < self.u.shape[1] - 1)
+        fp = np.where(inside, fp, 0.0)
+        i, j = fb.astype(np.intp), fp.astype(np.intp)
+        tb, tp = (fb - i).astype(np.float32), (fp - j).astype(np.float32)
+        u = self.u
+        top = u[i, j] * (1 - tp) + u[i, j + 1] * tp
+        bottom = u[i + 1, j] * (1 - tp) + u[i + 1, j + 1] * tp
+        return np.where(inside, top * (1 - tb) + bottom * tb, np.float32(0.0))
+
+
+def disk_texture(rng: np.random.Generator, rings: int = 160, around: int = 720) -> np.ndarray:
+    """Streaks for the accretion disk, (rings, around) from about 0.3 to 1.5: fine detail across the
+    disk and long smooth arcs round it, as gas sheared out by its orbit, plus a few brighter knots."""
+    texture = np.ones((rings, around), dtype=np.float32)
+    for cells_r, cells_a, weight in ((8, 5, 0.4), (24, 10, 0.35), (64, 20, 0.3), (150, 36, 0.2)):
+        grid = rng.random((cells_r + 1, cells_a))
+        tr = np.arange(rings) * (cells_r / rings)
+        ta = np.arange(around) * (cells_a / around)
+        i, j = tr.astype(int), ta.astype(int)
+        fr, fa = tr - i, ta - j
+        fr, fa = fr * fr * (3 - 2 * fr), fa * fa * (3 - 2 * fa)
+        rows = grid[i] * (1 - fr)[:, None] + grid[i + 1] * fr[:, None]
+        layer = rows[:, j] * (1 - fa) + rows[:, (j + 1) % cells_a] * fa       # wraps round the disk
+        texture += weight * (layer - 0.5) * 2.0
+    return np.clip(texture, 0.3, 1.5)
 
 
 # --------------------------------------------------------------------------- camera
@@ -401,24 +524,28 @@ class Flash:
 
 @dataclass
 class Smoke:
-    """Soft puffs of smoke billowing out with a supernova's debris, a little slower than the fragments.
-    Only drawn: the smoke isn't part of the physics."""
+    """Soft puffs of glowing gas drifting out with a supernova's debris, a little slower than the
+    fragments: cyan-blue in the middle of the cloud, olive and rust towards the edge. Only drawn:
+    the gas isn't part of the physics."""
 
     directions: np.ndarray           # (S, 3) unit vectors
     speeds: np.ndarray               # (S,) [m/s]
     sizes: np.ndarray                # (S,) radius of each puff, as a fraction of the blast front's distance
-    pastel: np.ndarray               # (S,) which of DEBRIS_PASTELS: that of the patch of sky it drifts into
+    tint: np.ndarray                 # (S,) which of SMOKE_TINTS each puff is
     thickness: np.ndarray            # (S,) optical depth through the middle of each puff
     texture: np.ndarray              # (S,) which of the smoke textures each puff uses
 
     @classmethod
-    def create(cls, ejecta: physics.Ejecta, pastel_for, rng: np.random.Generator,
-               count: int = SMOKE_PUFFS) -> "Smoke":
-        pick = rng.integers(0, len(ejecta.speeds), count)          # follow the debris, knots and all
+    def create(cls, ejecta: physics.Ejecta, rng: np.random.Generator, count: int = SMOKE_PUFFS) -> "Smoke":
+        pick = rng.integers(0, len(ejecta.speeds), count)          # follow the debris, filaments and all
         directions = ejecta.directions[pick] + 0.2 * rng.normal(size=(count, 3))
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
-        return cls(directions, ejecta.speeds[pick] * rng.uniform(0.3, 0.9, count), rng.uniform(0.12, 0.26, count),
-                   pastel_for(directions), rng.uniform(0.4, 0.9, count), rng.integers(0, SMOKE_TEXTURES, count))
+        speeds = ejecta.speeds[pick] * rng.uniform(0.3, 1.0, count)
+        depth = np.searchsorted(ejecta.speeds, speeds) / len(ejecta.speeds)     # how far out, 0 to 1
+        tint = np.array([pick_by_mix(x, SMOKE_MIX, rng) for x in depth])
+        sizes = rng.uniform(0.10, 0.22, count) * (1.2 - 0.6 * depth)             # smaller, fainter wisps further out
+        thickness = rng.uniform(0.25, 0.6, count) * (1.0 - 0.6 * depth)
+        return cls(directions, speeds, sizes, tint, thickness, rng.integers(0, SMOKE_TEXTURES, count))
 
     def positions(self, ejecta: physics.Ejecta, t: float) -> np.ndarray:
         return ejecta.centre_at(t) + self.directions * (self.speeds * ejecta.age(t))[:, None]
@@ -430,34 +557,75 @@ class Supernova:
 
     ejecta: physics.Ejecta
     heat: np.ndarray                 # (P,) temperature factor per fragment: the slow inner debris is hottest
-    pastel: np.ndarray               # (P,) which of DEBRIS_PASTELS each fragment cools to...
-    soft: np.ndarray                 # (P, 3) ...that pastel...
-    deep: np.ndarray                 # (P, 3) ...and its deeper shade
+    colour: np.ndarray               # (P, 3) the colour each fragment cools to (its filament's, if it's on one)
+    gain: np.ndarray                 # (P,) brightness: filaments are brighter than the loose fragments
     smoke: Smoke
     front_speed: float               # speed of the leading edge of the debris [m/s]
     frames: int = 0                  # real frames since the explosion, for the first flash
+    # Worked out once, for drawing tens of thousands of fragments quickly: in reverse speed order (so the slowest,
+    # hottest ones are drawn last, on top), as float32: velocity [AU/s], log of the heat factor,
+    # colour, how much whiter it gets when hot, and brightness.
+    drawing: tuple = ()
+    points: tuple = ()               # (key, screen positions, colours) of the frame last drawn
 
     @classmethod
     def create(cls, ejecta: physics.Ejecta, rng: np.random.Generator) -> "Supernova":
         # Speeds are sorted, so a fragment's rank says how far out it is: the slow inner debris stays
-        # hottest, the fast outer layers thin out and cool first (white core, deeper pastels at the edge).
+        # hottest, and the colours run from white and cyan in the middle to rust red at the edge.
         count = len(ejecta.speeds)
         rank = np.arange(count) / max(count - 1, 1)
-        # Split the sky into patches that each cool to one pastel. Some fragments take a random pastel
-        # instead, so that neighbouring patches blend into each other.
-        centres = rng.normal(size=(DEBRIS_PATCHES, 3))
-        centres /= np.linalg.norm(centres, axis=1, keepdims=True)
-        patch_pastels = rng.permutation(np.arange(DEBRIS_PATCHES) % len(DEBRIS_PASTELS))
+        strands = ejecta.strands if ejecta.strands is not None else np.full(count, -1)
+        colour = colour_ramp(rank, LOOSE_COLOURS)
+        gain = np.full(count, LOOSE_SPARK_GAIN, dtype=np.float32)
+        on = strands >= 0
+        if on.any():                                                # each filament is one colour
+            depth = np.bincount(strands[on], rank[on]) / np.maximum(np.bincount(strands[on]), 1)
+            palette = FILAMENT_COLOURS[[pick_by_mix(float(x), FILAMENT_MIX, rng) for x in depth]]
+            colour[on] = palette[strands[on]]
+            gain[on] = SPARK_GAIN
+        heat = 1.45 - 1.1 * rank
+        velocity = ejecta.directions * (ejecta.speeds / AU)[:, None]
+        drawing = tuple(np.ascontiguousarray(a[::-1], dtype=np.float32) for a in (
+            *velocity.T, np.log(heat), colour, DEBRIS_HOT_WHITE * (255.0 - colour), gain))
+        return cls(ejecta, heat=heat, colour=colour, gain=gain, smoke=Smoke.create(ejecta, rng),
+                   front_speed=float(np.quantile(ejecta.speeds, 0.95)), drawing=drawing)
 
-        def pastel_for(directions: np.ndarray) -> np.ndarray:
-            return patch_pastels[np.argmax(directions @ centres.T, axis=1)]
+    def screen_points(self, view: "View", t: float) -> tuple[np.ndarray, np.ndarray]:
+        """Where each fragment is on screen (float32 (P, 2), NaN when behind the camera) and its colour
+        this frame, slowest last. Worked out once per frame and kept for anything else that needs it."""
+        key = (t, view.eye.tobytes(), view.rotation.tobytes(), view.focal, view.centre.tobytes())
+        if self.points and self.points[0] == key:
+            return self.points[1], self.points[2]
+        vx, vy, vz, log_heat, colour, whiten, gain = self.drawing
+        age = self.ejecta.age(t)
+        offset = (self.ejecta.centre_at(t) / AU - view.eye) @ view.rotation.T
+        r = view.rotation * age                                     # velocity [AU/s] to camera-space position
+        x, y, z = ((vx * np.float32(a) + vy * np.float32(b) + vz * np.float32(c) + np.float32(d))
+                   for (a, b, c), d in zip(r, offset))
+        ahead = z > view.near
+        everywhere = bool(ahead.all())                              # the usual case: none behind the camera
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scale = np.float32(view.focal) / z if everywhere else np.where(ahead, np.float32(view.focal) / z,
+                                                                           np.float32(np.nan))
+        sx = np.float32(view.centre[0]) + x * scale
+        sy = np.float32(view.centre[1]) - y * scale
+        if everywhere:
+            bounds = (float(sx.min()), float(sx.max()), float(sy.min()), float(sy.max()))
+        elif ahead.any():
+            bounds = (float(sx[ahead].min()), float(sx[ahead].max()), float(sy[ahead].min()), float(sy[ahead].max()))
+        else:
+            bounds = (0.0, -1.0, 0.0, -1.0)
+        age_days = age / DAY
+        hot = debris_whiteness(np.float32(math.log(debris_temperature(age_days))) + log_heat)
+        brightness = gain * np.float32(supernova_fade(age_days) * (0.3 + 0.7 * supernova_light(age_days)))
+        colours = (colour + hot[:, None] * whiten) * brightness[:, None]
+        self.points = (key, np.column_stack([sx, sy]), colours, bounds)
+        return self.points[1], colours
 
-        pastel = pastel_for(ejecta.directions)
-        mixed = rng.random(count) < DEBRIS_MIXED
-        pastel[mixed] = rng.integers(0, len(DEBRIS_PASTELS), int(mixed.sum()))
-        soft, deep = pastel_shades(pastel)
-        return cls(ejecta, heat=1.45 - 1.1 * rank, pastel=pastel, soft=soft, deep=deep,
-                   smoke=Smoke.create(ejecta, pastel_for, rng), front_speed=float(np.quantile(ejecta.speeds, 0.95)))
+    def screen_bounds(self, view: "View", t: float) -> tuple[float, float, float, float]:
+        """(left, right, top, bottom) on screen of the fragments in front of the camera (empty if none)."""
+        self.screen_points(view, t)
+        return self.points[3]
 
 
 class Starfield:
@@ -543,6 +711,14 @@ class Sprites:
         return self._smoke
 
     @staticmethod
+    def size_step(radius: float) -> float:
+        """The size a sprite is actually made at: to the half pixel when small, in steps of about 4% when
+        bigger. Things moving towards or away from the camera then reuse sprites instead of making new ones."""
+        if radius < 8.0:
+            return round(radius * 2) / 2
+        return round(math.exp(round(math.log(radius) / 0.04) * 0.04), 1)
+
+    @staticmethod
     def _disc(radius: float):
         n = int(math.ceil(radius)) + 1
         coords = np.arange(-n, n + 1) / radius
@@ -552,7 +728,7 @@ class Sprites:
         return n, u, v, rho, alpha
 
     def _sphere(self, radius: float):
-        key = round(radius * 2) / 2
+        key = self.size_step(radius)
         if key not in self._spheres:
             if len(self._spheres) > 200:
                 self._spheres.clear()
@@ -574,19 +750,26 @@ class Sprites:
 
     def star(self, radius: float, colour):
         """(core sprite, core half-size, glow sprite, glow half-size). The glow is drawn additively."""
-        key = (round(radius * 2) / 2, tuple(colour))
+        key = (self.size_step(radius), tuple(colour))
         if key not in self._stars:
             if len(self._stars) > 200:
                 self._stars.clear()
             r = key[0]
-            n, _, _, rho, alpha = self._disc(r)
+            # Big ones are made smaller and scaled up (they're soft anyway): much quicker.
+            n, _, _, rho, alpha = self._disc(min(r, 40.0))
             whiteness = (np.clip(1.0 - rho, 0.0, 1.0) ** 0.6)[..., None]      # white-hot centre
             rgb = (np.asarray(colour, dtype=float) * (1.0 - whiteness) + 255.0 * whiteness).astype(np.uint8)
             core = to_surface(np.dstack([rgb, alpha]), "RGBA")
+            if r > 40.0:
+                n = int(math.ceil(r)) + 1
+                core = pygame.transform.smoothscale(core, (2 * n + 1, 2 * n + 1))
             glow_radius = min(4.0 * r + 8.0, 420.0)
-            m, _, _, rho_glow, _ = self._disc(glow_radius)
+            m, _, _, rho_glow, _ = self._disc(min(glow_radius, 60.0))
             intensity = 0.5 * np.clip(1.0 - rho_glow, 0.0, 1.0) ** 2.5
             glow = to_surface((intensity[..., None] * np.asarray(colour, dtype=float)).astype(np.uint8), "RGB")
+            if glow_radius > 60.0:
+                m = int(math.ceil(glow_radius)) + 1
+                glow = pygame.transform.smoothscale(glow, (2 * m + 1, 2 * m + 1))
             self._stars[key] = (core, n, glow, m)
         return self._stars[key]
 
@@ -629,6 +812,20 @@ class Sprites:
         size = max(2, int(2 * radius))
         return pygame.transform.smoothscale(self._stars[key], (size, size))
 
+    def haze(self, radius: float, colour) -> pygame.Surface:
+        """A broad soft glow (drawn additively) about ``radius`` pixels across, made in steps of 4%."""
+        step = round(math.log(max(radius, 4.0)) / 0.04)
+        key = ("haze", step, tuple(colour))
+        if key not in self._stars:
+            if len(self._stars) > 200:
+                self._stars.clear()
+            _, _, _, rho, _ = self._disc(128.0)
+            glow = to_surface((np.clip(1.0 - rho, 0.0, 1.0)[..., None] ** 2 * np.asarray(colour, dtype=float))
+                              .astype(np.uint8), "RGB")
+            size = 2 * round(math.exp(step * 0.04))
+            self._stars[key] = pygame.transform.smoothscale(glow, (size, size)).convert()
+        return self._stars[key]
+
 
 # --------------------------------------------------------------------------- the app
 
@@ -665,6 +862,13 @@ class App:
         self.rng = np.random.default_rng()
         self.starfield = Starfield(np.random.default_rng(7))
         self._glow_layer: pygame.Surface | None = None
+        self._sparks: pygame.Surface | None = None   # this frame's supernova fragments (see spark_layer)
+        self._sparks_key: tuple | None = None
+        self._paths: PhotonPaths | None = None      # light bending round a black hole, worked out when first needed
+        self._disk_texture: np.ndarray | None = None
+        self._disk_view: tuple | None = None         # (camera key, rough?, scale, box, the traced disk): draw_disk
+        self._disk_last_key: tuple | None = None
+        self.disk_drawn = False                      # whether this frame drew the hole's disk (and its shadow)
         self.status, self.status_frames = "", 0
         self.last_steps, self.last_dt, self.effective_speed, self.capped = 0, 0.0, 0.0, False
         self._labels: dict = {}
@@ -707,6 +911,7 @@ class App:
         self.reset_baselines()
         self.days_per_second = preset.days_per_second
         self.camera.distance = preset.view_distance / AU
+        self.camera.yaw, self.camera.pitch = math.radians(-90.0), math.radians(preset.view_pitch)
         self.follow = -1
         self.paused = False
         self.set_status(preset.description, seconds=6)
@@ -985,7 +1190,7 @@ class App:
         self.inspiral = None
 
         ejecta = physics.Ejecta.from_explosion(position, velocity, self.system.t, mass, SUPERNOVA_ENERGY,
-                                               SUPERNOVA_FRAGMENTS, self.rng, clumps=SUPERNOVA_CLUMPS)
+                                               SUPERNOVA_FRAGMENTS, self.rng, filaments=SUPERNOVA_FILAMENTS)
         self.system.fields.append(ejecta)
         self.system.update_accelerations()
         nova = Supernova.create(ejecta, self.rng)
@@ -1056,12 +1261,13 @@ class App:
             self.camera.target = target
         positions = self.system.x / AU
         if self.auto_frame and self.system.n:
-            # Keep the planets in view; while the debris is still glowing, pull back to follow it out too.
+            # Keep the planets in view; while the debris is still glowing, pull back to keep the whole
+            # cloud in view too, edge and all.
             spread = float(np.max(np.linalg.norm(positions - self.camera.target, axis=1)))
             goal = max(self.preset.view_distance / AU, 2.6 * spread)
             for nova in self.supernovae:
                 if supernova_fade(nova.ejecta.age(self.system.t) / DAY) > 0.5:
-                    goal = max(goal, min(2.2 * nova.ejecta.front(self.system.t, 0.5) / AU, 3000.0))
+                    goal = max(goal, min(3.2 * nova.ejecta.front(self.system.t) / AU, 5000.0))
             self.camera.distance += (goal - self.camera.distance) * 0.03
         self.screen.fill(BACKGROUND)
         view = View(self.camera, self.screen.get_size())
@@ -1071,6 +1277,7 @@ class App:
             self.draw_hole_guides(view)
         if self.show_trails:
             self.draw_trails(view)
+        self.draw_disk(view)
         self.draw_smoke(view)                          # behind the bodies, so planets stay visible in it
         self.draw_bodies(view, positions)
         self.draw_debris(view)
@@ -1148,6 +1355,149 @@ class App:
                     x, y = view.to_screen(point)
                     self.screen.blit(self.label(text, colour), (int(x + 4), int(y - 8)))
 
+    def draw_disk(self, view: View) -> None:
+        """The accretion disk round the scene's black hole, with its shadow and photon ring, every ray
+        of light bent by the hole (see PhotonPaths).
+
+        For each pixel near the hole, its ray is followed in towards the hole and the disk is wherever
+        it first crosses the disk's plane between DISK_INNER and DISK_OUTER: the first crossing shows
+        the disk itself, the second the far side of the disk bent up over the shadow (and its underside
+        below it), the third a thin ring hugging the shadow. Rays that miss the disk and fall in are the
+        shadow. The gas orbits, so the side coming towards us is brighter and bluer (Doppler beaming),
+        and light climbing out loses energy (gravitational redshift). Drawn at reduced resolution, only
+        round the hole, then smoothed up, like the smoke.
+        """
+        self.disk_drawn = False
+        state = self.hole_state()
+        if state is None or not self.preset.accretion_disk:
+            return
+        centre, r_s = state
+        # Where the hole is from the camera, rounded to 1/1000 of its horizon, so that what's worked out
+        # from it holds still while the camera does (the hole wobbles a little as its neighbours pull it).
+        rounded = np.round(view.to_camera(centre[np.newaxis, :])[0] / r_s, 3) + 0.0     # + 0.0: no -0.0
+        hole = rounded * r_s
+        distance = float(np.linalg.norm(rounded))                    # from the camera to the hole [r_s]
+        if hole[2] <= view.near or distance < 1.3 * DISK_OUTER:      # too close to see it this way
+            return
+        width, height = self.screen.get_size()
+        hx, hy = view.to_screen(hole)
+        radius = 1.2 * DISK_OUTER / distance * view.focal           # the disk and its bent images
+        if hx + radius < 0 or hx - radius > width or hy + radius < 0 or hy - radius > height:
+            return
+        self.disk_drawn = True
+        # Following the rays is the slow part, and only depends on where the camera is: keep it until it
+        # moves. While it's moving, follow them at half the resolution, then sharpen up once it stops.
+        key = (rounded.tobytes(), view.rotation.tobytes(), view.focal, width, height)
+        moving, self._disk_last_key = key != self._disk_last_key, key
+        cached = self._disk_view
+        if cached is None or cached[0] != key or (cached[1] and not moving):
+            scale = max(DISK_SCALE, round(2.0 * radius / math.sqrt(DISK_BUDGET), 1)) * (2.0 if moving else 1.0)
+            box = (max(int((hx - radius) / scale), 0), min(int((hx + radius) / scale) + 1, int(width / scale) + 1),
+                   max(int((hy - radius) / scale), 0), min(int((hy + radius) / scale) + 1, int(height / scale) + 1))
+            self._disk_view = (key, moving, scale, box, self.trace_disk(view, hole, r_s, box, scale))
+        _, _, scale, (x0, x1, y0, y1), (cells, rings, spot, omega, colour, brightness, base) = self._disk_view
+        # The gas turns (DISK_SPIN times as fast as it really orbits), carrying its streaks round. They
+        # start out as trailing spirals, and the inner gas orbiting faster winds them up tighter.
+        texture = self._disk_texture
+        turned = np.mod((spot - omega * np.float32(self.system.t * DISK_SPIN)) * np.float32(0.5 / math.pi), 1.0)
+        column = (turned * texture.shape[1]).astype(np.intp) % texture.shape[1]
+        row, part = rings.astype(np.intp), rings % np.float32(1.0)          # between two rows, so no stair steps
+        streaks = texture[row, column] * (np.float32(1.0) - part) + texture[row + 1, column] * part
+        rgba = base.copy()
+        flat = rgba.reshape(-1, 4)
+        flat[cells, :3] = np.minimum(flat[cells, :3] + colour * np.minimum(streaks * brightness, 2.5)[:, None], 255.0)
+        small = to_surface(rgba, "RGBA").convert_alpha()
+        x, y = round(x0 * scale), round(y0 * scale)
+        smooth = pygame.transform.smoothscale(small, (round(x1 * scale) - x, round(y1 * scale) - y))
+        self.screen.blit(smooth, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
+        haze = self.sprites.haze(2.0 * DISK_OUTER / distance * view.focal, HOLE_HAZE)    # a warm glow round it all
+        self.screen.blit(haze, haze.get_rect(center=(round(hx), round(hy))), special_flags=pygame.BLEND_RGB_ADD)
+
+    def trace_disk(self, view: View, hole: np.ndarray, r_s: float, box: tuple[int, int, int, int], scale: float):
+        """Follow the ray through each pixel of ``box`` (on a grid ``scale`` times coarser than the screen)
+        past the hole at camera-space position ``hole`` [AU] (see draw_disk). Returns, for the pixels
+        that see the disk: their flat indices in the box, the texture row for their radius, where on the
+        disk they look (angle), the gas's orbital angular speed there [rad/s], their colour and
+        brightness; and the box as RGBA (uint8) without the disk: the shadow and the photon ring."""
+        if self._paths is None:
+            self._paths = PhotonPaths.compute(1.25 * DISK_OUTER, count=1536)
+            self._disk_texture = disk_texture(np.random.default_rng(5))
+        x0, x1, y0, y1 = box
+        distance = float(np.linalg.norm(hole)) / r_s
+        # Each pixel's ray, in camera space. It travels in a plane through the hole: e1 points from the
+        # hole back to the camera, e2 the way the ray heads across. Its impact parameter is b [r_s].
+        sx = ((np.arange(x0, x1) + 0.5) * scale - view.centre[0]).astype(np.float32)
+        sy = (view.centre[1] - (np.arange(y0, y1) + 0.5) * scale).astype(np.float32)
+        dx, dy = (a.ravel() for a in np.broadcast_arrays(sx[None, :], sy[:, None]))
+        length = np.sqrt(dx * dx + dy * dy + np.float32(view.focal) ** 2)
+        d = (dx / length, dy / length, np.float32(view.focal) / length)
+        towards = (hole / np.linalg.norm(hole)).astype(np.float32)
+        cos_a = d[0] * towards[0] + d[1] * towards[1] + d[2] * towards[2]
+        sin_a = np.sqrt(np.maximum(1.0 - cos_a * cos_a, 1e-12))
+        b = np.float32(distance) * sin_a
+        ahead = cos_a > 0
+        # A thin photon ring round the shadow (light only; hidden wherever the disk is in front of it).
+        width_b = max(0.06, 0.7 * scale * distance / view.focal)
+        ring = np.exp(-((b - PHOTON_RING) / width_b) ** 2) * ahead
+        alpha = np.zeros(len(b), dtype=np.float32)
+        # Only rays passing close enough can meet the disk or fall in.
+        near = np.flatnonzero(ahead & (b < 1.25 * DISK_OUTER))
+        bn, cn, sn = b[near], cos_a[near], sin_a[near]
+        tilt = math.radians(DISK_TILT)
+        normal = (view.rotation @ np.array([math.sin(tilt), 0.0, math.cos(tilt)])).astype(np.float32)
+        across = (view.rotation @ np.array([math.cos(tilt), 0.0, -math.sin(tilt)])).astype(np.float32)
+        around = np.cross(normal, across)
+        e2 = [(d[k][near] - cn * towards[k]) / sn for k in range(3)]
+        n_e1 = -float(normal @ towards)
+        n_e2 = normal[0] * e2[0] + normal[1] * e2[1] + normal[2] * e2[2]
+        # The ray crosses the disk's plane each time its angle round the hole reaches phi + k pi.
+        phi = np.mod(np.arctan2(-n_e1, n_e2), np.float32(math.pi))
+        start = np.arcsin(np.minimum(bn / np.float32(distance), 1.0))   # angle swept before reaching the camera
+        u_hit = np.zeros(len(near), dtype=np.float32)
+        crossing = np.full(len(near), -1, dtype=np.int8)
+        todo = np.arange(len(near))
+        for k in range(3):                                         # the first crossing that meets the disk
+            u = self._paths.lookup(bn[todo], start[todo] + phi[todo] + np.float32(k * math.pi))
+            meets = (u >= 1.0 / DISK_OUTER) & (u <= 1.0 / DISK_INNER)
+            u_hit[todo[meets]], crossing[todo[meets]] = u[meets], k
+            todo = todo[~meets]
+        hit = crossing >= 0
+        alpha[near[~hit & (bn < PHOTON_RING)]] = 1.0               # fell in without meeting the disk: shadow
+        u = u_hit[hit]
+        angle = phi[hit] + np.float32(math.pi) * crossing[hit]
+        r = 1.0 / u
+        cos_p, sin_p = np.cos(angle), np.sin(angle)
+        e2h = [e2[k][hit] for k in range(3)]
+        p = [-cos_p * towards[k] + sin_p * e2h[k] for k in range(3)]                # unit, hole to the hit
+        dp = [sin_p * towards[k] + cos_p * e2h[k] for k in range(3)]                # along the ray's sweep
+        spot = np.arctan2(sum(p[k] * around[k] for k in range(3)), sum(p[k] * across[k] for k in range(3))) \
+            + DISK_SHEAR * np.log(r)                                                # streaks as trailing spirals
+        omega = (C_LIGHT / (r_s * AU) / np.sqrt(2.0 * r ** 3)).astype(np.float32)   # the gas's orbit [rad/s]
+        rings = np.clip((r - DISK_INNER) / (DISK_OUTER - DISK_INNER) * (self._disk_texture.shape[0] - 1),
+                        0.0, self._disk_texture.shape[0] - 1.001).astype(np.float32)   # texture row, fractional
+        # Doppler and gravitational shift g: the gas orbits at speed beta (in units of c) along
+        # normal x p, and the light leaves it heading back along the ray.
+        step = np.float32(0.01)
+        psi = start[hit] + angle
+        slope = (self._paths.lookup(bn[hit], psi + step) - self._paths.lookup(bn[hit], psi - step)) / (2 * step)
+        dr = -slope / (u * u)                                                        # dr / dphi
+        motion = [normal[(k + 1) % 3] * p[(k + 2) % 3] - normal[(k + 2) % 3] * p[(k + 1) % 3] for k in range(3)]
+        cos_t = -r * sum(dp[k] * motion[k] for k in range(3)) / np.sqrt(dr * dr + r * r)
+        beta = 1.0 / np.sqrt(2.0 * (r - 1.0))
+        g = np.sqrt(1.0 - beta * beta) / (1.0 - beta * cos_t) * np.sqrt(1.0 - 1.0 / r)
+        # A thin disk's temperature, T ~ (r^-3 (1 - sqrt(r_in / r)))^(1/4), relative to its peak.
+        flux = np.maximum((DISK_INNER / r) ** 3 * (1.0 - np.sqrt(DISK_INNER / r)) / 0.0567, 0.0)  # 1 at its peak
+        fade = np.clip((DISK_OUTER - r) / (0.3 * DISK_OUTER), 0.0, 1.0) ** 2       # a soft outer edge
+        brightness = (np.power(flux, 0.3) * np.power(g, DISK_BEAMING) * fade).astype(np.float32)
+        colour = colour_ramp(np.power(flux, 0.25) * g, DISK_COLOURS)
+        alpha[near[hit]] = np.maximum(alpha[near[hit]], fade)
+        ring[near[hit]] *= 1.0 - fade
+        base = np.empty((len(b), 4), dtype=np.uint8)
+        base[:, :3] = np.minimum(ring[:, None] * np.array(RING_GLOW, dtype=np.float32), 255.0)
+        base[:, 3] = np.clip(255.0 * alpha, 1.0, 255.0)            # never 0: see draw_smoke
+        return (near[hit], rings, spot.astype(np.float32), omega, colour, brightness,
+                base.reshape(y1 - y0, x1 - x0, 4))
+
     def draw_debris(self, view: View) -> None:
         """A star's remains after a tidal disruption: hot near the hole, cooling as they fly out,
         plus a glow from the fragments falling in."""
@@ -1187,7 +1537,9 @@ class App:
             x, y = screen[i]
             is_star = i in self.star_set
             radius = self.radii[i] * self.size_factor * view.focal / depth[i]
-            if self.is_hole[i]:                        # a black disk (the horizon) inside its photon ring
+            if self.is_hole[i] and self.disk_drawn and self.system.names[i] == self.hole.name:
+                radius = PHOTON_RING * self.radii[i] * view.focal / depth[i]   # drawn with its disk
+            elif self.is_hole[i]:                      # a black disk (the horizon) inside its photon ring
                 horizon = max(self.radii[i] * view.focal / depth[i], 2.0)
                 pygame.draw.circle(self.screen, (0, 0, 0), (int(x), int(y)), int(horizon))
                 ring, m = self.sprites.ring(max(PHOTON_RING * horizon, 5.0), self.colours[i])
@@ -1197,7 +1549,8 @@ class App:
                 colour = self.colours[i]
                 if state is not None:                  # light climbing out of the hole's gravity loses energy
                     distance = float(np.linalg.norm(positions[i] - state[0])) / state[1]
-                    colour = dim(colour, math.sqrt(max(0.0, 1.0 - 1.0 / max(distance, 1.0))))
+                    redshift = math.sqrt(max(0.0, 1.0 - 1.0 / max(distance, 1.0)))
+                    colour = dim(colour, round(redshift * 40) / 40)   # in steps, so the star sprites get reused
                 radius = min(max(radius, MIN_STAR_PX if is_star else MIN_PLANET_PX), MAX_BODY_PX)
                 if is_star:
                     core, n, glow, m = self.sprites.star(radius, colour)
@@ -1235,17 +1588,15 @@ class App:
         """Each supernova's smoke and glow. Both are soft, so they're drawn at low resolution, only
         where they are, then smoothed up to full size: cheap however much of the screen they cover.
 
-        The smoke is puffs drifting out with the debris, each in the pastel of its patch of sky, lit by
-        the supernova (so brightest around the light curve's peak) and thinning out over the months.
-        Where puffs overlap it gets thicker: their optical depths add up. The glow follows the
-        supernova's brightness and adds light on top.
+        The smoke is puffs of gas drifting out with the debris, cyan-blue in the middle of the cloud and
+        olive and rust towards its edge, lit by the supernova (so brightest around the light curve's
+        peak) and thinning out over the months. Where puffs overlap it gets thicker: their optical
+        depths add up. The glow follows the supernova's brightness and adds light on top.
         """
         t = self.system.t
         width, height = self.screen.get_size()
         puffs = self.sprites.smoke()
         size = puffs.shape[1] - 1                                    # texture size, without the zero padding
-        soft, deep = (np.array(shades, dtype=np.float32) for shades in zip(*DEBRIS_PASTELS))
-        tints = soft + np.float32(SMOKE_SHADE) * (deep - soft)
         for nova in self.supernovae:
             age_days = nova.ejecta.age(t) / DAY
             light, fade = supernova_light(age_days), supernova_fade(age_days)
@@ -1272,29 +1623,47 @@ class App:
                            650.0) / scale
             g_box = covered_pixels(gx, gy, g_radius, w, h) if glow >= 0.02 else (0, 0, 0, 0)
             boxes = [box for *_, box in drawn] + ([g_box] if g_box[0] < g_box[1] and g_box[2] < g_box[3] else [])
+            # The fragments' light averaged over each of these coarse pixels (pygame's box filter, so
+            # cheap), for a soft glow round the filaments, as if they were glowing gas.
+            sparks, (a, b, c, d) = self.spark_layer(view), nova.screen_bounds(view, t)
+            spark_box = (max(int(a / scale), 0), min(int(b / scale) + 1, w - 2),
+                         max(int(c / scale), 0), min(int(d / scale) + 1, h - 2))
+            averaged = None
+            if spark_box[0] < spark_box[1] and spark_box[2] < spark_box[3]:
+                x0, x1, y0, y1 = spark_box
+                area = pygame.Rect(round(x0 * scale), round(y0 * scale), 0, 0)
+                area.size = (min(round(x1 * scale), width) - area.x, min(round(y1 * scale), height) - area.y)
+                if area.w > 0 and area.h > 0:
+                    averaged = pygame.surfarray.array3d(pygame.transform.smoothscale(
+                        sparks.subsurface(area), (x1 - x0, y1 - y0))).transpose(1, 0, 2)
+                    boxes.append(spark_box)
             if not boxes:
                 continue
             # Only the part of the screen with smoke or glow in it, plus a pixel all round for the smoothing.
             left, right = max(min(b[0] for b in boxes) - 1, 0), min(max(b[1] for b in boxes) + 1, w)
             top, bottom = max(min(b[2] for b in boxes) - 1, 0), min(max(b[3] for b in boxes) + 1, h)
-            thickness = np.zeros((len(DEBRIS_PASTELS), bottom - top, right - left), dtype=np.float32)
-            for k, x, y, r, (x0, x1, y0, y1) in drawn:               # each puff adds to its pastel's thickness
+            thickness = np.zeros((len(SMOKE_TINTS), bottom - top, right - left), dtype=np.float32)
+            for k, x, y, r, (x0, x1, y0, y1) in drawn:               # each puff adds to its tint's thickness
                 stretch = size / (2.0 * r)
                 u = ((np.arange(x0, x1) + (0.5 - x)) * stretch + size / 2).astype(np.intp)    # 0 to size
                 v = ((np.arange(y0, y1) + (0.5 - y)) * stretch + size / 2).astype(np.intp)
-                thickness[smoke.pastel[k], y0 - top:y1 - top, x0 - left:x1 - left] += \
+                thickness[smoke.tint[k], y0 - top:y1 - top, x0 - left:x1 - left] += \
                     puffs[smoke.texture[k]][v[:, None], u] * np.float32(smoke.thickness[k] * opacity)
             depth = thickness.sum(axis=0)
             cover = -np.expm1(-depth)                                # how much of what's behind it the smoke hides
             shade = cover * np.float32(SMOKE_LIGHT[0] + SMOKE_LIGHT[1] * light) / np.maximum(depth, 1e-6)
-            rgb = np.tensordot(thickness, tints, axes=(0, 0)) * shade[..., None]   # premultiplied by the cover
+            rgb = np.tensordot(thickness, SMOKE_TINTS, axes=(0, 0)) * shade[..., None]   # premultiplied by the cover
             x0, x1, y0, y1 = g_box
             if x0 < x1 and y0 < y1:
                 dx = (np.arange(x0, x1) + (0.5 - gx)) / g_radius
                 dy = (np.arange(y0, y1) + (0.5 - gy)) / g_radius
                 falloff = GLOW_FALLOFF[(((dy * dy)[:, None] + dx * dx) * GLOW_STEPS).astype(np.intp)]
                 rgb[y0 - top:y1 - top, x0 - left:x1 - left] += (np.float32(glow) * falloff)[..., None] \
-                    * np.array(NOVA_GLOW, dtype=np.float32)
+                    * glow_colour(age_days)
+            if averaged is not None:                                 # the glow, brightening more gently
+                x0, x1, y0, y1 = spark_box                           # where the debris is dense
+                halo = averaged * np.float32(FILAMENT_HALO)
+                rgb[y0 - top:y1 - top, x0 - left:x1 - left] += halo / (1.0 + halo / np.float32(255.0))
             rgba = np.empty(rgb.shape[:2] + (4,), dtype=np.uint8)
             rgba[..., :3] = np.minimum(rgb, 255.0)
             # Premultiplied blending: the smoke hides what's behind it by its cover, and the glow just adds
@@ -1306,30 +1675,37 @@ class App:
             self.screen.blit(smooth, (x, y), special_flags=pygame.BLEND_PREMULTIPLIED)
 
     def draw_supernovae(self, view: View) -> None:
-        """The debris itself: every fragment where the physics puts it, as a single pixel of light
-        coloured by temperature (its pastel whitened while hot, then the pastel, then a deeper shade of
-        it as it cools), and a faint ring marking the blast front. (The glow is drawn with the smoke.)"""
+        """The debris itself: every fragment where the physics puts it, as a single pixel of light in
+        its filament's colour (whitened while it's hot), slowest on top, and a faint ring marking the
+        blast front while it sweeps past the planets. (The glow round them is drawn with the smoke.)"""
+        if not self.supernovae:
+            return
         t = self.system.t
+        layer = self.spark_layer(view)
         for nova in self.supernovae:
             age_days = nova.ejecta.age(t) / DAY
-            light, fade = supernova_light(age_days), supernova_fade(age_days)
-            layer = self.glow_layer()
             centre = view.to_camera(nova.ejecta.centre_at(t)[np.newaxis, :] / AU)[0]
-            if centre[2] > view.near:
+            ring = (0.25 + 0.5 * supernova_light(age_days) * supernova_fade(age_days)) * math.exp(-age_days / 2.0)
+            if centre[2] > view.near and ring > 0.03:
                 cx, cy = view.to_screen(centre)
                 front = nova.ejecta.front(t) / AU * view.focal / centre[2]
                 if 3 < front < 4000:
-                    pygame.draw.circle(layer, dim(BLAST_RING, 0.25 + 0.5 * light * fade), (int(cx), int(cy)),
-                                       int(front), 2)
-            fragments = view.to_camera(nova.ejecta.positions(t) / AU)
-            ahead = fragments[:, 2] > view.near
-            # Slowest (hottest) last, so they're on top. (A slice when nothing's behind us: cheaper.)
-            order = slice(None, None, -1) if ahead.all() else np.flatnonzero(ahead)[::-1]
-            kelvin = debris_temperature(age_days) * nova.heat[order]
-            colours = debris_colour(kelvin, nova.soft[order], nova.deep[order]) \
-                * np.float32(SPARK_GAIN * fade * (0.3 + 0.7 * light))
-            plot_points(layer, view.to_screen(fragments[order]), colours)
-            self.screen.blit(layer, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+                    pygame.draw.circle(layer, dim(BLAST_RING, ring), (int(cx), int(cy)), int(front), 2)
+        self.screen.blit(layer, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def spark_layer(self, view: View) -> pygame.Surface:
+        """A black, screen-sized surface with every supernova fragment plotted on it for this frame.
+        Drawn once per frame and shared: the smoke layer takes the glow round the filaments from it,
+        then it's added on top of everything (blitted with BLEND_RGB_ADD)."""
+        key = (self.system.t, view.eye.tobytes(), view.rotation.tobytes(), view.focal, self.screen.get_size())
+        if self._sparks is None or self._sparks.get_size() != self.screen.get_size():
+            self._sparks, self._sparks_key = pygame.Surface(self.screen.get_size()), None
+        if self._sparks_key != key:
+            self._sparks.fill((0, 0, 0))
+            for nova in self.supernovae:
+                plot_points(self._sparks, *nova.screen_points(view, self.system.t))
+            self._sparks_key = key
+        return self._sparks
 
     def lights_for(self, i: int, cam: np.ndarray) -> list[tuple[np.ndarray, float]]:
         """Direction to each star (camera space), weighted by 1/distance^2 and normalised."""

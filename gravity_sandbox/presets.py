@@ -46,6 +46,8 @@ class Preset:
     inspiral: tuple[str, str, float, float] | None = None
     black_hole: str | None = None  # name of a body whose relativistic pull (and tides) everything feels
     trail_length: int = 600        # trail points kept per body (one per frame)
+    accretion_disk: bool = False   # draw a glowing accretion disk round the black hole (only drawn, no physics)
+    view_pitch: float = 40.0       # starting camera angle above the grid plane [degrees]
 
     def build_inspiral(self, system: System) -> Inspiral | None:
         if self.inspiral is None:
@@ -281,10 +283,12 @@ def black_hole() -> Preset:
         bodies=bodies,
         dt_max=120.0,
         days_per_second=4 / 24,                            # four hours a second
-        view_distance=7.0 * AU,
+        view_distance=4.0 * AU,
         description="Relativistic orbits round a 4.3-million-Sun black hole. Watch the Sun-like star come in...",
         black_hole="Sagittarius A*",
         trail_length=1800,
+        accretion_disk=True,
+        view_pitch=12.0,                                   # low, to see the disk bent over the shadow
     )
 
 

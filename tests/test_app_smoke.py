@@ -1,4 +1,6 @@
 """Runs the viewer off-screen (SDL's dummy video driver) to catch drawing and input errors."""
+import math
+
 import numpy as np
 import pytest
 
@@ -62,7 +64,7 @@ def test_k_cycles_collision_modes(app):
 
 
 def test_supernova_explodes_in_slow_motion_and_keeps_drawing(app):
-    from gravity_sandbox.app import DEBRIS_PASTELS, SMOKE_PUFFS, SUPERNOVA_FRAGMENTS
+    from gravity_sandbox.app import FILAMENT_COLOURS, SMOKE_PUFFS, SUPERNOVA_FRAGMENTS
 
     assert app.inspiral is not None and app.inspiral_countdown()
     app.days_per_second = 2000                 # races through the 3-year inspiral in about 90 frames
@@ -73,8 +75,12 @@ def test_supernova_explodes_in_slow_motion_and_keeps_drawing(app):
     assert app.supernovae, "the white dwarfs never exploded"
     nova = app.supernovae[0]
     assert nova.ejecta.age(app.system.t) == 0.0            # the frame stopped at the moment of the explosion
-    assert len(nova.pastel) == len(nova.ejecta.speeds) == SUPERNOVA_FRAGMENTS
-    assert set(np.unique(nova.pastel)) == set(range(len(DEBRIS_PASTELS)))     # every pastel shows up
+    assert len(nova.colour) == len(nova.ejecta.speeds) == SUPERNOVA_FRAGMENTS
+    strung = nova.ejecta.strands >= 0
+    assert 0.3 < strung.mean() < 0.9                       # most of the debris is strung out along filaments
+    palette = {tuple(c) for c in FILAMENT_COLOURS.tolist()}
+    used = {tuple(c) for c in nova.colour[strung].tolist()}
+    assert used <= palette and len(used) >= 5              # each filament in one of the Crab's colours
     assert len(nova.smoke.speeds) == SMOKE_PUFFS
     assert np.all(nova.smoke.speeds < nova.ejecta.speeds.max())             # the smoke trails the debris
     assert app.speed_cap is not None and app.speed_cap < 0.1
@@ -97,17 +103,27 @@ def test_supernova_explodes_in_slow_motion_and_keeps_drawing(app):
     assert app.blast_settled and app.auto_frame
 
 
-def test_supernova_debris_cools_from_its_pastel_to_a_deeper_shade(monkeypatch):
+def test_supernova_debris_glows_white_hot_then_shows_its_own_colour(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
-    from gravity_sandbox.app import DEBRIS_HOT_WHITE, DEBRIS_STOPS, debris_colour, pastel_shades
+    from gravity_sandbox.app import DEBRIS_HOT_WHITE, DEBRIS_STOPS, FILAMENT_COLOURS, debris_colour
 
-    edge, pastel, hot = DEBRIS_STOPS
-    soft, deep = pastel_shades(np.array([0, 0, 0, 2]))                     # icy blue three times, then pink
-    colours = debris_colour(np.array([2 * hot, pastel, edge / 2, pastel]), soft, deep)
-    hex_codes = ["#" + "".join(f"{round(float(c)):02x}" for c in rgb) for rgb in colours]
-    assert hex_codes[1:] == ["#cae3eb", "#8fc1e3", "#f9c0d8"]              # pastel, deeper shade, another pastel
-    icy_blue = np.array([0xCA, 0xE3, 0xEB])
-    assert np.allclose(colours[0], icy_blue + DEBRIS_HOT_WHITE * (255 - icy_blue))   # hot: whitened
+    cool, hot = DEBRIS_STOPS
+    rust = np.repeat(FILAMENT_COLOURS[5:6], 3, axis=0)
+    colours = debris_colour(np.array([cool / 2, cool, 2 * hot]), rust)
+    assert np.allclose(colours[:2], rust[:2])                                        # cooled: its own colour
+    assert np.allclose(colours[2], rust[2] + DEBRIS_HOT_WHITE * (255 - rust[2]))     # hot: whitened
+
+
+def test_supernova_colours_run_from_cyan_in_the_middle_to_rust_at_the_edge(monkeypatch):
+    """Like the Hubble image of the Crab Nebula: a pale blue glow inside, red filaments outside."""
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    from gravity_sandbox.app import FILAMENT_COLOURS, FILAMENT_MIX, LOOSE_COLOURS, colour_ramp
+
+    middle, edge = colour_ramp(np.array([0.0, 1.0]), LOOSE_COLOURS)
+    assert middle[2] > middle[0] + 60 and edge[0] > edge[2] + 60            # bluish inside, reddish outside
+    bluish = FILAMENT_COLOURS[:, 2] > FILAMENT_COLOURS[:, 0]
+    (_, inner), (_, outer) = FILAMENT_MIX[0], FILAMENT_MIX[-1]
+    assert np.dot(inner, bluish) > 0.6 * sum(inner) and np.dot(outer, bluish) < 0.2 * sum(outer)
 
 
 def test_supernova_smoke_billows_up_then_thins_out(monkeypatch):
@@ -123,6 +139,7 @@ def test_supernova_smoke_billows_up_then_thins_out(monkeypatch):
 def test_supernova_smoke_glow_and_sparks_all_draw(app):
     from gravity_sandbox.app import View
 
+    app.rng = np.random.default_rng(3)         # the same explosion every run
     app.days_per_second = 2000
     for _ in range(150):
         app.step_frame()
@@ -136,7 +153,7 @@ def test_supernova_smoke_glow_and_sparks_all_draw(app):
     app.screen.fill((0, 0, 0))
     app.draw_smoke(view)
     haze = pygame.surfarray.array3d(app.screen).max(axis=2)
-    assert haze.max() > 200 and (haze > 20).mean() > 0.2    # a bright middle and smoke over much of the screen
+    assert haze.max() > 150 and (haze > 20).mean() > 0.2    # a bright middle and smoke over much of the screen
     app.screen.fill((0, 0, 0))
     app.draw_supernovae(view)
     sparks = pygame.surfarray.array3d(app.screen).max(axis=2)
@@ -173,6 +190,40 @@ def test_black_hole_scene_swallows_and_spaghettifies(app):
     app.handle_key(pygame.K_k)
     app.handle_key(pygame.K_k)                 # collisions off: the horizon still swallows things
     assert app.collision_radii() is not None
+
+
+def test_light_bends_round_a_black_hole_as_general_relativity_says(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    from gravity_sandbox.app import PhotonPaths
+
+    paths = PhotonPaths.compute(40.0, count=400, samples=1200)
+    fell, left = paths.u[:, -1] >= 1.0, paths.u[:, -1] == 0.0
+    critical = 1.5 * math.sqrt(3.0)                              # 3 sqrt(3) / 2 horizon radii
+    assert np.all(fell[paths.b < critical - 0.05]) and np.all(left[paths.b > critical + 0.05])
+    for b in (20.0, 35.0):     # far out, a ray is bent by 2 r_s / b (+ 15 pi/16 (r_s/b)^2): twice Newton's
+        i = int(np.argmin(abs(paths.b - b)))
+        gone = int(np.argmax((paths.u[i] == 0.0) & (np.arange(paths.u.shape[1]) > 1))) * paths.step
+        bent = 2.0 / paths.b[i] + 15.0 * math.pi / 16.0 / paths.b[i] ** 2
+        assert math.pi + bent <= gone + 1e-9 <= math.pi + bent + 1.5 * paths.step
+
+
+def test_black_hole_disk_is_bent_up_over_its_shadow(app):
+    from gravity_sandbox.app import View
+
+    app.handle_key(pygame.K_5)
+    app.step_frame()
+    assert app.disk_drawn
+    view = View(app.camera, app.screen.get_size())
+    centre, r_s = app.hole_state()
+    hole = view.to_camera(centre[np.newaxis, :])[0]
+    x, y = view.to_screen(hole)
+    per_r_s = view.focal / hole[2] * r_s                       # pixels per horizon radius
+    app.screen.fill((0, 0, 0))
+    app.draw_disk(view)
+    light = pygame.surfarray.array3d(app.screen).max(axis=2)
+    assert light[round(x), round(y)] < 100                     # the shadow, with a little haze over it
+    above = [light[round(x), round(y - s * per_r_s)] for s in (4.0, 4.5, 5.0)]
+    assert min(above) > 120    # the disk's far side, bent up over the top: straight lines would put nothing there
 
 
 def test_follow_cycles_through_the_bodies_and_back(app):

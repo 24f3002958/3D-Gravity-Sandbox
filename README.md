@@ -3,10 +3,10 @@
 A 3D N-body gravity sandbox in Python, and the 3D successor to
 [Binary-Star-Gravity-Sandbox](https://github.com/24f3002958/Binary-Star-Gravity-Sandbox).
 
-![Time-lapse of the supernova finale: a white flash, then pastel debris and smoke billowing out past the planets](docs/supernova.gif)
+![Time-lapse of the supernova finale: a white flash, then a nebula of glowing filaments round a cyan core spreading out past the planets](docs/supernova.gif)
 
-*The supernova finale (key 4), sped up: two white dwarfs merge and blow apart, and the debris sweeps out past
-the planets and fades over the next eight months.*
+*The supernova finale (key 4), sped up: two white dwarfs merge and blow apart into a nebula of glowing
+filaments, styled on the Crab Nebula, that sweeps out past the planets and fades over the next eight months.*
 
 ## What's new compared with the 2D version
 
@@ -58,8 +58,8 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 - **Supernova finale**: two white dwarfs with five planets on tilted orbits around them. The pair spirals
   together, faster and faster, with a countdown on screen. After about 37 seconds they merge and explode
   as a Type Ia supernova: the playback drops into slow motion while the blast sweeps past the planets,
-  then speeds back up as the debris cloud and its pastel smoke brighten, cool and fade, and the planets,
-  no longer held by anything, coast off in straight lines.
+  then speeds back up as the debris spreads into a nebula of glowing filaments, like the Crab Nebula, that
+  brightens and fades, and the planets, no longer held by anything, coast off in straight lines.
 - **Solar system**: the Sun and eight planets starting from real positions and velocities from
   NASA/JPL Horizons (a snapshot for 2026-11-25 is bundled in `data/`). Each planet's moons are folded into
   it, so "Earth" is really Earth + Moon.
@@ -68,8 +68,9 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 - **Figure-8**: three equal stars chasing each other around a figure-8, a famous periodic solution of the
   three-body problem. Switch to Explicit Euler (I) and watch it gain energy and swell out of shape (about
   50% wider after five laps), while leapfrog keeps it on track.
-- **Black hole**: Sagittarius A*, the 4.3-million-Sun black hole at the centre of our galaxy, with
-  neighbours on relativistic orbits. A pulsar's orbit swings round by about 50° a lap, tracing a rosette;
+- **Black hole**: Sagittarius A*, the 4.3-million-Sun black hole at the centre of our galaxy, ringed by a
+  glowing accretion disk whose far side its gravity bends up over its shadow, with neighbours on
+  relativistic orbits. A pulsar's orbit swings round by about 50° a lap, tracing a rosette;
   a 10-Sun black hole does a "zoom-whirl", whipping almost twice round the hole on each pass; a white dwarf
   falls in whole after about 9 seconds, fading and reddening as it nears the horizon; and after about 23
   seconds a Sun-like star is torn apart by tides into a spaghetti-like stream: about a quarter of it falls
@@ -89,31 +90,38 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   10¹⁶ times to take three years. It's modelled as a drag on the pair's relative motion with strength
   (r₀/r)⁴ / 8T, which drains energy and angular momentum in the same proportions as gravitational waves.
   The stars merge when their drawn spheres touch; by then a real pair would plunge together within hours.
-- **The debris** (`physics.Ejecta`): the merged star's whole mass becomes 12,000 fragments flying outward.
+- **The debris** (`physics.Ejecta`): the merged star's whole mass becomes 30,000 fragments flying outward.
   A few seconds after the explosion the gas is moving far faster than its own pressure or gravity can
   change, so each fragment coasts in a straight line. Their speeds follow the exponential density profile
   used for Type Ia supernovae (density ∝ e^(−v/vₑ), vₑ = √(E/6M)), with a kinetic energy of 1.5×10⁴⁴ J:
-  about 8,000 km/s on average and 17,000 km/s at the leading edge. Most fragments are bunched into knots,
-  like the clumpy debris in real supernova remnants.
+  about 8,000 km/s on average and 17,000 km/s at the leading edge.
+- **Filaments** (`physics.filament_directions`): most fragments are strung out along filaments, as in real
+  supernova remnants: a cage of thin strands round the outer layers (the walls between about 120 random
+  cells across the sky, with the faster fragments where the cage bulges out, so its outline is lumpy) and
+  fingers reaching out from it. Each filament is a run of nearly equal speeds, so it stays a thin strand
+  as the cloud expands instead of smearing out. Only the directions are chosen this way: the speeds, and so
+  the pull on the planets, are exactly those of a plain cloud.
 - **What the planets feel**: by Newton's shell theorem a planet only feels the debris still inside its
   orbit, so each one keeps orbiting until the blast passes it and only then carries on in a straight line.
   The blast takes about half a day to cross the system, which is why the playback switches to slow motion
   (press Up or Down to take over the speed yourself).
-- **How it looks**: in pastels. Each fragment is a single pixel of light, and the sky is split into
-  patches of icy blue (#cae3eb), lavender, pink, peach and mint. A fragment's colour follows its
-  temperature, which falls from about 15,000 K to 4,000 K over the following months: a whitened version of
-  its patch's pastel while it's hot, then the pastel itself, then a deeper shade of it. The slow centre
-  stays hottest, so the fast outer edge deepens first. Soft puffs of smoke billow out with the debris in
-  the same pastels, a little slower than the fragments, lit by the explosion and thinning out over the
-  months (the smoke is only drawn; it isn't part of the physics). The glow follows a Type Ia light curve:
-  an early flash, a main peak about 18 days later (powered by radioactive nickel and cobalt), then a slow
-  fade. The star-temperature colour scale used for the black hole's torn-apart star, and the background
-  stars, are ideas from [peteraraujo/supernova](https://github.com/peteraraujo/supernova) (Apache-2.0), a 2D
-  smoothed-particle-hydrodynamics (SPH) simulation of a star collapsing and exploding. Its SPH gas physics
-  isn't used here because gas pressure only matters in the explosion's first seconds, and its neutron-star
-  remnant belongs to a different kind of supernova: a Type Ia leaves nothing behind.
+- **How it looks**: like the Hubble image of the Crab Nebula, with colours measured from it. Each fragment
+  is a single pixel of light, and the filaments glow softly round them like gas: white, cyan and teal in
+  the middle of the cloud, then yellow-green, orange and rust red towards its edge, round a pale cyan-blue
+  glow and puffs of cyan gas drifting out with the debris (only drawn; not part of the physics). The cloud
+  is squashed a little along one axis, so it's oval. While the debris is hot (about 15,000 K at first,
+  cooling to 4,000 K over the following months) it glows whiter, and the slow centre stays hottest longest.
+  The glow follows a Type Ia light curve: an early flash, a main peak about 18 days later (powered by
+  radioactive nickel and cobalt), then a slow fade. Only the look is borrowed: the Crab is a different kind
+  of remnant, nearly a thousand years old, and its blue glow comes from the pulsar at its heart, which a
+  Type Ia doesn't leave behind. The star-temperature colour scale used for the black hole's torn-apart star,
+  and the background stars, are ideas from [peteraraujo/supernova](https://github.com/peteraraujo/supernova)
+  (Apache-2.0), a 2D smoothed-particle-hydrodynamics (SPH) simulation of a star collapsing and exploding.
+  Its SPH gas physics isn't used here because gas pressure only matters in the explosion's first seconds.
 
 ## The black hole
+
+![Sagittarius A* with its accretion disk, the far side bent up over the shadow by its gravity](docs/black_hole.png)
 
 - **Relativistic orbits** (`physics.BlackHole`): Newton's pull multiplied by 1 + 3h²/(c²r²), where h is the
   orbiting body's angular momentum per unit mass. That gives exactly the orbit equation general relativity
@@ -131,11 +139,25 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   pulls harder on the near side, which spreads their orbital energies so that about half end up bound.
 - **Timestep**: near the hole each step is 0.5% of the orbital timescale √(r³/GM) at whatever is closest, from
   2 minutes down to under a second, so whirls and plunges stay accurate.
-- **How it looks**: the black disk is the horizon; the glowing ring at 2.6 r_s is the photon ring, the edge of
-  the shadow a distant observer sees. Background stars are gravitationally lensed with the point-lens
-  equation: each star near the line of sight appears twice, pushed out from the hole and magnified near the
-  Einstein ring, and no starlight comes through the shadow. (That weak-field formula is only roughly right
-  this close to a hole; bodies and debris aren't lensed.)
+- **The accretion disk**: a glowing disk of gas circles the hole from the innermost stable orbit (3 r_s) out
+  to 14 r_s, and the light from it is bent the way general relativity says. Light round a non-spinning hole
+  follows u″ + u = (3/2) r_s u² (u = 1/r): that path is worked out once for many impact parameters, and
+  each pixel near the hole looks up where its ray crosses the disk's plane. The first crossing is the disk
+  itself, the second shows its far side bent up over the top of the shadow (and its underside below it),
+  and the third makes a thin ring hugging the shadow. Rays that miss the disk and fall in are the shadow,
+  whose edge, the photon ring at 2.6 r_s, glows. The gas orbits at up to half the speed of light, so the
+  side coming towards you is brighter and bluer (Doppler beaming), and all of it is reddened by the climb
+  out of the hole's gravity. Its temperature follows a thin disk's, hottest just outside the inner edge.
+  The disk is only drawn (the real Sagittarius A* has only a faint, hot trickle of gas round it), it turns
+  100 times slower than its gas really would so the streaks can be seen, and the beaming is toned down.
+  The scene starts with the camera low, to see the disk bent over the shadow. Following the rays is the
+  slow part, so it's only redone when the camera moves: at half the resolution while it's moving, then
+  sharp again once it stops.
+- **How the rest looks**: background stars are gravitationally lensed with the point-lens equation: each
+  star near the line of sight appears twice, pushed out from the hole and magnified near the Einstein ring,
+  and no starlight comes through the shadow. (That weak-field formula is only roughly right this close to
+  a hole; bodies and debris aren't lensed.) The other black hole is drawn as a black disk (its horizon) in
+  its photon ring.
 
 ## Collisions
 
@@ -195,12 +217,14 @@ The tests check Newton's third law, that a circular orbit closes, that leapfrog 
 than Euler, that the figure-8 returns to its start after one lap, that Mercury, Venus and Earth come out
 with their real orbital periods (within 0.1%) from the JPL snapshot, that collisions conserve mass and
 momentum and can't be skipped by a fast body, that the inspiral follows the gravitational-wave chirp, that
-the supernova debris carries the right energy and pulls exactly like the star until it has passed, that the
-finale explodes on schedule with every planet on a steady orbit until then (and coasting in a straight line
-afterwards), that black-hole orbits precess at Einstein's rate far out, that nothing orbits stably inside
-3 r_s, that capture needs less than 2r_s·c of angular momentum, that energy (with the relativistic term) is
-conserved, that tidal debris is about half bound, that lensing puts images where the lens equation says,
-and that the viewer runs off-screen, including the slow-motion blast and the black-hole scene.
+the supernova debris carries the right energy and pulls exactly like the star until it has passed (strung
+out into filaments or not), that the finale explodes on schedule with every planet on a steady orbit until
+then (and coasting in a straight line afterwards), that black-hole orbits precess at Einstein's rate far
+out, that nothing orbits stably inside 3 r_s, that capture needs less than 2r_s·c of angular momentum, that
+energy (with the relativistic term) is conserved, that tidal debris is about half bound, that lensing puts
+images where the lens equation says, that light falls in below 3√3/2 r_s and is bent by twice Newton's angle
+far out, and that the viewer runs off-screen, including the slow-motion blast, the black-hole scene and the
+disk's far side bent up over the shadow.
 
 ## Refresh the solar-system snapshot
 
@@ -214,7 +238,6 @@ The first command uses today's date; the second, any date you give it.
 ## Ideas for next steps
 
 - A spinning (Kerr) black hole, whose innermost stable orbit and frame dragging depend on the spin.
-- A ray-traced accretion disk, lensed into the famous "Interstellar" shape.
 - A Kozai–Lidov preset: a planet plus a distant companion star on an orbit tilted by more than 39°.
 - Sun–Earth–Moon (needs a much smaller timestep than the solar-system preset).
 - An adaptive timestep for close encounters (fixed steps lose accuracy during very close passes).
