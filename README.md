@@ -66,7 +66,8 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
 - **Solar system (live)**: the same, but press 2 to download today's positions (needs internet; falls back
   to the snapshot if the download fails).
 - **Figure-8**: three equal stars chasing each other around a figure-8, a famous periodic solution of the
-  three-body problem. Switch to Explicit Euler (I) and watch it gain energy and swell out of shape (about
+  three-body problem. (They're an orange, a blue-white and a white star: three stars this alike would
+  really be the same colour, but this way you can tell them apart.) Switch to Explicit Euler (I) and watch it gain energy and swell out of shape (about
   50% wider after five laps), while leapfrog keeps it on track.
 - **Black hole**: Sagittarius A*, the 4.3-million-Sun black hole at the centre of our galaxy, ringed by a
   glowing accretion disk whose far side its gravity bends up over its shadow, with neighbours on
@@ -116,13 +117,13 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   radioactive nickel and cobalt), then a slow fade. Only the look is borrowed: the Crab is a different kind
   of remnant, nearly a thousand years old, and its blue glow comes from the pulsar at its heart, which a
   Type Ia doesn't leave behind. The star-temperature colour scale used for the black hole's torn-apart star,
-  and the background stars, are ideas from [peteraraujo/supernova](https://github.com/peteraraujo/supernova)
+  and the idea of background stars, are from [peteraraujo/supernova](https://github.com/peteraraujo/supernova)
   (Apache-2.0), a 2D smoothed-particle-hydrodynamics (SPH) simulation of a star collapsing and exploding.
   Its SPH gas physics isn't used here because gas pressure only matters in the explosion's first seconds.
 
 ## The black hole
 
-![Sagittarius A* with its accretion disk bent up over its shadow, and the small bluish-purple disk of the stellar black hole beside it](docs/black_hole.png)
+![Sagittarius A* with its accretion disk bent up over its shadow and the Milky Way bent round it, and the small bluish-purple disk of the stellar black hole beside it](docs/black_hole.png)
 
 - **Relativistic orbits** (`physics.BlackHole`): Newton's pull multiplied by 1 + 3h²/(c²r²), where h is the
   orbiting body's angular momentum per unit mass. That gives exactly the orbit equation general relativity
@@ -159,10 +160,12 @@ You can also choose the starting scene: `python main.py --preset blackhole` (cho
   It's bluish purple because the disk round a small hole is much hotter than one round a giant hole (its
   temperature goes as the hole's mass to the power −¼), so it really is bluer. Like the big one, it's only
   drawn, and far bigger than it would be: the hole's real horizon is 30 km across.
-- **How the rest looks**: background stars are gravitationally lensed with the point-lens equation: each
-  star near the line of sight appears twice, pushed out from the hole and magnified near the Einstein ring,
-  and no starlight comes through the shadow. (That weak-field formula is only roughly right this close to
-  a hole; bodies and debris aren't lensed.)
+- **How the rest looks**: the stars far away and the Milky Way are gravitationally lensed with the
+  point-lens equation. Each star appears twice: pushed out from the hole, and on the far side inside the
+  Einstein ring, brightened (μ ± 1)/2 times, so only stars near the line of sight brighten much, and the
+  second image only shows near the ring. The Milky Way's glow is bent the same way, worked out backwards
+  for each pixel, so its band wraps round the hole. No light comes through the shadow. (That weak-field
+  formula is only roughly right this close to a hole; bodies and debris aren't lensed.)
 
 ## The planets
 
@@ -188,6 +191,37 @@ Each turns about its real axial tilt (Uranus lies on its side, and Venus turns b
 slower than it really does so you can watch it turn, and is lit by every star in the scene. Follow a
 planet (F) and scroll in to see the detail. The looks are only drawn: the physics still treats each
 planet as a point.
+
+## The stars
+
+![The Sun up close with sunspots, an orange star, a blue-white star with the other two behind it, and the middle of the Milky Way](docs/stars.png)
+
+Stars and the sky behind them are drawn in `gravity_sandbox/stars.py`:
+
+- **Colours**: each star is the colour of a blackbody at its surface temperature, worked out from
+  Planck's law and the eye's response to colour (the CIE colour-matching functions). The Sun (5,772 K)
+  comes out a faintly warm white, not yellow: that's its real colour. The figure-8's stars are 4,100 K,
+  11,000 K and 6,200 K, the white dwarfs 9,000 and 20,000 K, and the pulsar, at a million degrees, is as
+  blue as anything hot can look.
+- **Up close**: a star is brightest in the middle and darker and redder towards its edge (limb
+  darkening), where you see higher, cooler gas. Stars cooler than about 7,000 K are mottled by
+  granulation, the tops of convection cells, and Sun-like ones have groups of sunspots in two belts either
+  side of the equator, each a dark umbra in a paler penumbra, with bright faculae round it. The spots
+  fade in as you get closer, so from far away they don't look like specks. Hot stars are smooth and
+  darken less. The Sun leans 7.25° and turns every 25.4 days (300 times slower here, like the planets).
+- **Glow**: light scattered round a star makes a bright rim and a soft halo in its colour, and small
+  ones get diffraction spikes, like the stars in a telescope's photos. A star's middle is white-hot, the
+  way a camera shows it, and is drawn a little less bright when the star fills the view, as a camera
+  adjusts, so close up you can see the Sun's surface.
+- **The sky**: 8,000 stars, about three times more for each magnitude fainter, as in the real sky down to
+  about magnitude 7, coloured by their temperatures; the brightest have a glow and spikes. Behind them is
+  the Milky Way: a band of glowing star clouds split by dark lanes of dust, brightest and warmest towards
+  the galactic centre, with 20,000 more faint stars where it glows. Round the black hole, its light and
+  the stars' is bent (see [The black hole](#the-black-hole)). The supernova scene turns its sky so that
+  the Milky Way is out of view and the nebula has a dark sky behind it. The sky is drawn once and kept
+  until the camera turns, and drawn coarser while it's turning.
+
+These looks are only drawn: the physics treats every star as a point.
 
 ## Collisions
 
@@ -220,7 +254,8 @@ other become one bigger planet. (The white dwarfs' merger goes through the same 
 - **Rendering** (`gravity_sandbox/app.py`): no 3D engine. An orbit camera projects points with a
   perspective divide, bodies are drawn far-to-near, and planets are drawn pixel by pixel from their surface
   maps (see [The planets](#the-planets)), lit from their stars' directions, so you see their day and night
-  sides.
+  sides. Stars are balls of light in their blackbody colours, in front of a sky of stars and the Milky
+  Way (see [The stars](#the-stars)).
 
 ## Project layout
 
@@ -233,6 +268,8 @@ gravity_sandbox/
     horizons.py                 downloads real state vectors from JPL Horizons
     units.py                    constants and orbit helpers
     planets.py                  planet surfaces: procedural maps, lighting and Saturn's rings
+    stars.py                    stars and the sky: blackbody colours, limb darkening, sunspots, glows,
+                                the Milky Way
     app.py                      pygame-ce 3D viewer
 data/solar_system_snapshot.json
 tests/                          pytest suite
@@ -257,8 +294,13 @@ energy (with the relativistic term) is conserved, that tidal debris is about hal
 images where the lens equation says, that light falls in below 3√3/2 r_s and is bent by twice Newton's angle
 far out, that the planets' maps come out the same every run (Earth about 70% ocean with ice caps, Jupiter's
 red spot, Saturn's rings and Cassini Division), that a planet is lit on the side facing its star and turns
-about its tilted axis, and that the viewer runs off-screen, including the slow-motion blast, the black-hole
-scene, the disk's far side bent up over the shadow, and the stellar black hole's bluish-purple disk.
+about its tilted axis, that blackbody colours run from orange through white to blue and every star has the
+colour of its temperature, that a star is darker and redder towards its edge and only shows its spots up
+close, that the Milky Way is a bright band with its faint stars crowded into it, that its light is bent
+round the black hole where the lens equation says, that leaving out stars that can't be seen changes
+nothing on screen, and that the viewer runs off-screen, including the slow-motion blast, the black-hole
+scene, the disk's far side bent up over the shadow, the stellar black hole's bluish-purple disk, the sky
+being redrawn only when the camera turns, and the Sun's glow and darker, redder edge.
 
 ## Refresh the solar-system snapshot
 

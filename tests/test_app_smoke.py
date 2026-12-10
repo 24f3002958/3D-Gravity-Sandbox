@@ -252,3 +252,102 @@ def test_follow_cycles_through_the_bodies_and_back(app):
     assert app.follow == -1                                 # back on the centre of mass
     app.handle_key(pygame.K_f, pygame.KMOD_SHIFT)
     assert app.follow == n - 1
+
+
+def test_the_sky_is_drawn_once_and_kept_until_the_camera_turns(app):
+    sky = app.starfield
+    app.step_frame()
+    key = sky._key
+    app.step_frame()
+    assert sky._key == key and not sky._rough                 # nothing turned: the same picture again
+    app.camera.yaw += 0.01
+    app.step_frame()
+    app.camera.yaw += 0.01
+    app.step_frame()
+    assert sky._rough                                         # still turning: the Milky Way drawn quickly...
+    app.step_frame()
+    assert not sky._rough                                     # ...and properly once it stops
+    picture = pygame.surfarray.array3d(sky._picture)
+    assert picture.shape[:2] == app.screen.get_size()
+    assert picture.max() == 255 and np.median(picture) < 40   # bright stars on a dark sky
+
+
+def test_the_milky_way_is_bent_round_the_black_hole(app):
+    from gravity_sandbox.app import PHOTON_RING, Starfield, View
+
+    app.handle_key(pygame.K_5)
+    app.step_frame()
+    view = View(app.camera, app.screen.get_size())
+    centre, r_s = app.lens()
+    hole = view.to_camera(centre[np.newaxis, :])[0]
+    distance = float(np.linalg.norm(hole))
+    axis = hole / distance
+    side = np.cross(axis, [0.0, 1.0, 0.0])
+    side /= np.linalg.norm(side)
+    theta_e = math.sqrt(2 * r_s / distance)
+    seen = [theta_e, 3 * theta_e, 0.5 * PHOTON_RING * r_s / distance]
+    rays = np.array([math.cos(a) * axis + math.sin(a) * side for a in seen])
+    sources, dark = Starfield.unlensed(rays, view, centre, r_s)
+    angles = np.arccos(np.clip(sources @ axis, -1.0, 1.0))
+    assert angles[0] < 1e-3 * theta_e                         # light on the Einstein ring is from right behind it
+    assert angles[1] == pytest.approx(3 * theta_e - theta_e / 3, rel=1e-3)   # further out: from nearer the hole
+    assert list(dark) == [False, False, True]                 # and none comes out of the shadow
+
+
+def test_leaving_out_stars_that_cant_be_seen_changes_nothing_on_screen(app):
+    from gravity_sandbox.app import Starfield, View
+
+    app.handle_key(pygame.K_5)
+    app.step_frame()
+    sky = app.starfield
+    centre, r_s = app.lens()
+    width, height = app.screen.get_size()
+
+    def on_screen(directions, colours, view):
+        images, light = Starfield.lensed(directions, colours, view, centre, r_s)
+        ahead = images[:, 2] > 0.05
+        xy = view.to_screen(images[ahead].astype(float))
+        inside = (xy[:, 0] >= 0) & (xy[:, 0] < width) & (xy[:, 1] >= 0) & (xy[:, 1] < height)
+        return sorted(map(tuple, np.round(np.column_stack([xy[inside], light[ahead][inside]]), 2).tolist()))
+
+    shots = 0
+    for follow in (-1, 1, 3):                                 # the hole in the middle, then off to one side...
+        for distance in (7.0, 2.0, 0.5):                      # ...and close up, out of view
+            app.follow, app.camera.distance = follow, distance
+            app.step_frame()
+            view = View(app.camera, app.screen.get_size())
+            cam = sky.directions @ view.rotation.T.astype(np.float32)
+            everything = on_screen(cam, sky.colours, view)
+            seen = Starfield.could_be_seen(cam, view, centre, r_s)
+            assert on_screen(cam[seen], sky.colours[seen], view) == everything
+            shots += len(seen) < len(cam)
+    assert shots >= 6                                         # and it did leave stars out
+
+
+def test_stars_are_drawn_with_a_glow_and_a_darker_redder_edge(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    from gravity_sandbox.app import App, View
+
+    app = App("solar", size=(640, 400))
+    app.show_grid = app.show_trails = app.show_labels = app.show_help = False
+    app.draw_hud = lambda: None                               # (its panel would cover the Sun)
+    sun = app.system.names.index("Sun")
+    app.follow, app.camera.distance = sun, 0.6
+    app.step_frame()
+    view = View(app.camera, app.screen.get_size())
+    cam = view.to_camera(app.system.x[sun:sun + 1] / AU)[0]
+    x, y = view.to_screen(cam)
+    radius = app.radii[sun] * app.size_factor * view.focal / cam[2]
+    pixels = pygame.surfarray.array3d(app.screen).astype(float)
+    u, v = np.meshgrid(np.arange(pixels.shape[0]) - x, np.arange(pixels.shape[1]) - y, indexing="ij")
+    r = np.hypot(u, v) / radius
+
+    def ring(low, high):
+        return np.median(pixels[(r > low) & (r < high)], axis=0)
+
+    middle, edge, glow = ring(0.0, 0.3), ring(0.94, 0.97), ring(1.1, 1.2)
+    assert middle.min() > 220                                 # white-hot in the middle...
+    assert edge.sum() < 0.9 * middle.sum()                    # ...darker towards the edge...
+    assert edge[0] - edge[2] > middle[0] - middle[2] + 30     # ...and redder
+    assert glow.sum() > 150                                   # with a glow round it
+    pygame.quit()

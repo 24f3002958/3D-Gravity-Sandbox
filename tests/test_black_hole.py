@@ -118,8 +118,8 @@ def test_lensing_makes_two_images_and_hides_the_shadow(monkeypatch):
     theta_e = math.sqrt(2 * R_S / AU / distance)
     behind = np.cos(1e-4) * axis + np.sin(1e-4) * side          # almost exactly behind the hole
     far = np.cos(1.0) * axis + np.sin(1.0) * side               # a radian away
-    directions, colours, big = Starfield.lensed(np.array([behind, far]), np.full((2, 3), 100.0),
-                                                np.array([False, False]), view, np.zeros(3), R_S / AU)
+    directions, colours = Starfield.lensed(np.array([behind, far]), np.full((2, 3), 100.0), view, np.zeros(3),
+                                           R_S / AU)
     angles = np.arccos(np.clip(directions @ axis, -1, 1))
     # The star behind the hole gets a second image on the far side of the ring. The far star's second
     # image would sit at about tE^2 / 1 rad, inside the shadow, so it's hidden: three images in all.

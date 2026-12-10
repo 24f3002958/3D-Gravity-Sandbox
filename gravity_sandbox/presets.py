@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import horizons
 from .physics import BlackHole, Inspiral, System
+from .stars import SUN_KELVIN, blackbody_colour
 from .units import AU, C_LIGHT, DAY, G, M_SUN, R_EARTH, R_SUN, circular_velocity, schwarzschild_radius
 
 Vec3 = tuple[float, float, float]
@@ -32,6 +33,7 @@ class Body:
     white_dwarf: bool = False      # two white dwarfs merging past 1.44 Suns explode as a supernova
     black_hole: bool = False       # drawn as a black shadow; ``radius`` is its event horizon
     surface: str = ""              # what a planet's surface looks like: one of planets.KINDS (or rocky)
+    temperature: float = 0.0       # a star's surface temperature [K], which sets how it looks (see stars.py)
 
 
 @dataclass
@@ -49,6 +51,7 @@ class Preset:
     trail_length: int = 600        # trail points kept per body (one per frame)
     accretion_disk: bool = False   # draw a glowing accretion disk round the black hole (only drawn, no physics)
     view_pitch: float = 40.0       # starting camera angle above the grid plane [degrees]
+    sky_turn: float = 0.0          # turns the sky (the stars far away and the Milky Way) about the vertical [degrees]
 
     def build_inspiral(self, system: System) -> Inspiral | None:
         if self.inspiral is None:
@@ -75,10 +78,17 @@ class Preset:
 
 # --------------------------------------------------------------------------- solar system
 
+def star(name: str, mass: float, position: Vec3, velocity: Vec3, kelvin: float, display_radius: float,
+         radius: float, **more) -> Body:
+    """A star with a surface ``kelvin`` hot, coloured like a blackbody that hot (stars.blackbody_colour)."""
+    return Body(name, mass, position, velocity, blackbody_colour(kelvin), display_radius, True, radius,
+                temperature=kelvin, **more)
+
+
 # name, colour, display radius [AU], G*M of the planet plus its moons [km^3/s^2] (JPL DE440),
 # mean radius [km]
 SOLAR_SYSTEM = [
-    ("Sun", (255, 210, 110), 0.15, 132712440041.279419, 695700.0),
+    ("Sun", blackbody_colour(SUN_KELVIN), 0.15, 132712440041.279419, 695700.0),
     ("Mercury", (170, 160, 150), 0.030, 22031.868551, 2439.7),
     ("Venus", (232, 205, 150), 0.045, 324858.592, 6051.8),
     ("Earth", (100, 155, 255), 0.048, 403503.235625, 6371.0),
@@ -107,7 +117,8 @@ def solar_system(snapshot: dict | None = None) -> Preset:
         position = tuple(c * 1e3 for c in state["position_km"])
         velocity = tuple(c * 1e3 for c in state["velocity_km_s"])
         bodies.append(Body(name, gm_km3 * 1e9 / G, position, velocity, colour, radius_au * AU, name == "Sun",
-                           radius_km * 1e3, surface="" if name == "Sun" else name.lower()))
+                           radius_km * 1e3, surface="" if name == "Sun" else name.lower(),
+                           temperature=SUN_KELVIN if name == "Sun" else 0.0))
     date = snapshot["epoch"].split()[0]
     return Preset(
         name=f"Solar system (JPL Horizons, {date})",
@@ -141,7 +152,9 @@ def figure_eight_period(length: float = AU, mass: float = M_SUN) -> float:
 def figure_eight(length: float = AU, mass: float = M_SUN) -> Preset:
     """Three equal stars chasing each other around a figure-8.
 
-    Scaled to 1 AU and one solar mass, a lap takes about 368 days. It makes a good
+    Scaled to 1 AU and one solar mass, a lap takes about 368 days. (Three real stars this alike
+    would be the same colour too: these are an orange, a blue-white and a white star, so you can
+    tell them apart.) It makes a good
     integrator test: switch to Explicit Euler (press I) and watch it gain energy and
     swell out of shape, while leapfrog keeps it on track.
     """
@@ -150,9 +163,9 @@ def figure_eight(length: float = AU, mass: float = M_SUN) -> Preset:
     outer_velocity = (-0.5 * vx * speed, -0.5 * vy * speed, 0.0)
     radius = 0.06 * AU
     bodies = [
-        Body("Star 1", mass, (px * length, py * length, 0.0), outer_velocity, (255, 200, 120), radius, True, R_SUN),
-        Body("Star 2", mass, (-px * length, -py * length, 0.0), outer_velocity, (140, 190, 255), radius, True, R_SUN),
-        Body("Star 3", mass, (0.0, 0.0, 0.0), (vx * speed, vy * speed, 0.0), (255, 140, 180), radius, True, R_SUN),
+        star("Star 1", mass, (px * length, py * length, 0.0), outer_velocity, 4100.0, radius, R_SUN),
+        star("Star 2", mass, (-px * length, -py * length, 0.0), outer_velocity, 11000.0, radius, R_SUN),
+        star("Star 3", mass, (0.0, 0.0, 0.0), (vx * speed, vy * speed, 0.0), 6200.0, radius, R_SUN),
     ]
     return Preset(
         name="Figure-8 three-body orbit",
@@ -186,10 +199,10 @@ def supernova_finale() -> Preset:
     v_rel = circular_velocity(total, separation)            # relative speed for a circular orbit
     star_size = 0.06 * AU
     bodies = [
-        Body("White dwarf A", m_a, (-separation * m_b / total, 0.0, 0.0), (0.0, -v_rel * m_b / total, 0.0),
-             (200, 222, 255), star_size, True, 5.45e6, white_dwarf=True),
-        Body("White dwarf B", m_b, (separation * m_a / total, 0.0, 0.0), (0.0, v_rel * m_a / total, 0.0),
-             (238, 242, 255), star_size, True, 6.97e6, white_dwarf=True),
+        star("White dwarf A", m_a, (-separation * m_b / total, 0.0, 0.0), (0.0, -v_rel * m_b / total, 0.0),
+             20000.0, star_size, 5.45e6, white_dwarf=True),
+        star("White dwarf B", m_b, (separation * m_a / total, 0.0, 0.0), (0.0, v_rel * m_a / total, 0.0),
+             9000.0, star_size, 6.97e6, white_dwarf=True),
     ]
     # name, orbit radius [AU], tilt [deg], starting angle [deg], colour, display radius [AU], surface
     planets = [
@@ -217,6 +230,7 @@ def supernova_finale() -> Preset:
         description="Two white dwarfs spiral together, faster and faster... watch the countdown.",
         # Merge when the drawn stars touch; by then the real pair would plunge together within hours.
         inspiral=("White dwarf A", "White dwarf B", 1100 * DAY, 2 * star_size),
+        sky_turn=114.0,                # the Milky Way out of view, so the nebula has a dark sky behind it
     )
 
 
@@ -258,17 +272,17 @@ def black_hole() -> Preset:
 
     # The pulsar and the S-star stay outside the accretion disk the viewer draws (out to 14 r_s).
     position, velocity = apoapsis_start(gm, 18 * r_s, 48 * r_s, 0, 15)
-    bodies.append(Body("Pulsar", 1.4 * M_SUN, position, velocity, (170, 210, 255), 0.5 * r_s, True, 1.2e4))
+    bodies.append(star("Pulsar", 1.4 * M_SUN, position, velocity, 1e6, 0.5 * r_s, 1.2e4))   # a million degrees
     position, velocity = apoapsis_start(gm, 2.07 * r_s, 50 * r_s, 120, -25)     # just outside the separatrix
     bodies.append(Body("Stellar black hole", 10 * M_SUN, position, velocity, (185, 130, 255), 0.5 * r_s,
                        radius=schwarzschild_radius(10 * M_SUN), black_hole=True))
     position, velocity = apoapsis_start(gm, 30 * r_s, 56 * r_s, 230, 35)
-    bodies.append(Body("S-star", M_SUN, position, velocity, (255, 210, 150), 0.5 * r_s, True, R_SUN))
+    bodies.append(star("S-star", M_SUN, position, velocity, SUN_KELVIN, 0.5 * r_s, R_SUN))
 
     r0, angle = 150 * r_s, math.radians(300)                # falls in with 60% of the angular momentum needed
-    bodies.append(Body("White dwarf", 0.6 * M_SUN, (r0 * math.cos(angle), r0 * math.sin(angle), 0.0),
+    bodies.append(star("White dwarf", 0.6 * M_SUN, (r0 * math.cos(angle), r0 * math.sin(angle), 0.0),
                        (-0.6 * h_capture / r0 * math.sin(angle), 0.6 * h_capture / r0 * math.cos(angle), 0.0),
-                       (235, 240, 255), 0.4 * r_s, True, 8.7e6))
+                       12000.0, 0.4 * r_s, 8.7e6))
 
     # Comes in on a parabolic orbit with just over the capture angular momentum, so once it is torn apart
     # some of its debris has a little less (and falls in) and some a little more (and whirls round and out).
@@ -277,9 +291,8 @@ def black_hole() -> Preset:
     v_t, v_r = h / r0, -math.sqrt(speed**2 - (h / r0) ** 2)
     radial = (math.cos(angle), math.sin(angle), 0.0)
     across = (-math.sin(angle) * math.cos(tilt), math.cos(angle) * math.cos(tilt), math.sin(tilt))
-    bodies.append(Body("Sun-like star", M_SUN, tuple(r0 * c for c in radial),
-                       tuple(v_r * a + v_t * b for a, b in zip(radial, across)), (255, 228, 140), 0.5 * r_s,
-                       True, R_SUN))
+    bodies.append(star("Sun-like star", M_SUN, tuple(r0 * c for c in radial),
+                       tuple(v_r * a + v_t * b for a, b in zip(radial, across)), SUN_KELVIN, 0.5 * r_s, R_SUN))
 
     return Preset(
         name="Black hole: Sagittarius A*",

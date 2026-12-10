@@ -22,7 +22,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import numpy as np  # noqa: E402
 import pygame  # noqa: E402
 
-from . import physics, planets, presets  # noqa: E402
+from . import physics, planets, presets, stars  # noqa: E402
 from .units import AU, C_LIGHT, DAY, M_CHANDRASEKHAR, M_SUN, YEAR  # noqa: E402
 
 FPS = 60
@@ -95,9 +95,16 @@ SMOKE_SCALE = 5.0                # smoke and glow are drawn at 1/5 of the screen
 SMOKE_BUDGET = 40000             # ...so that the puffs cover at most this many of those coarse pixels
 BLAST_SECONDS = 12.0             # slow motion: real seconds for the blast to sweep past the planets
 SCREEN_FLASH_FRAMES = 22
-STARFIELD_STARS = 2000
+STARFIELD_STARS = 8000           # background stars...
+SKY_FAINTEST = 6.8               # ...down to about this magnitude, about 3 times more each magnitude fainter...
+SKY_FAINT_LEVEL = 24.0           # ...the faintest drawn this bright (out of 255), and each magnitude brighter
+SKY_CONTRAST = 0.6               # brighter as flux^0.6, much as the eye sees them
+SKY_POINT_LEVEL = 190.0          # stars brighter than this get a glow round them (see stars.point)
+SKY_CROWD = 20000                # faint stars making up the Milky Way, where it glows (see stars.crowd)...
+SKY_CROWD_LEVEL = (10.0, 40.0)   # ...this bright
+SKY_SCALE = 4                    # the Milky Way is worked out for every 4 x 4 pixels and smoothed
 # Star-temperature colours from hot to cool, for the star a black hole tears apart: pale blue, white,
-# yellow, orange, red, dark red. (The colour scale and the background stars are ideas from
+# yellow, orange, red, dark red. (The colour scale, and the idea of background stars, are from
 # github.com/peteraraujo/supernova, Apache-2.0.)
 TEMPERATURE_COLOURS = [
     (15000.0, (170, 221, 255)),
@@ -665,70 +672,215 @@ class Supernova:
 
 
 class Starfield:
-    """Faint background stars, infinitely far away, so they turn with the camera but never shift."""
+    """The sky: thousands of stars and the Milky Way (see stars.py), infinitely far away, so they turn
+    with the camera but never shift. It's drawn into a picture that's kept until the camera turns
+    (or the black hole bending their light moves), so most frames just copy it onto the screen."""
 
     def __init__(self, rng: np.random.Generator, count: int = STARFIELD_STARS):
-        self.directions = rng.normal(size=(count, 3))
-        self.directions /= np.linalg.norm(self.directions, axis=1, keepdims=True)
-        level = 25 + 200 * rng.random(count) ** 3            # mostly faint, a few bright
-        tint = np.array([(1.0, 1.0, 1.0), (0.82, 0.9, 1.0), (1.0, 0.9, 0.78)])[rng.integers(0, 3, count)]
-        self.colours = (level[:, None] * tint).astype(int)
-        self.big = level > 170
+        self.directions = stars.star_directions(rng, count)
+        magnitude = SKY_FAINTEST + np.log10(1.0 - rng.random(count)) / 0.5
+        level = SKY_FAINT_LEVEL * 10.0 ** (0.4 * SKY_CONTRAST * (SKY_FAINTEST - magnitude))
+        self.colours = stars.star_colours(rng, count) / 255.0 * level[:, None]
+        self.milky_way = stars.milky_way()
+        low, high = SKY_CROWD_LEVEL
+        crowd = low + (high - low) * rng.random(SKY_CROWD) ** 2
+        self.directions = np.vstack([self.directions, stars.crowd(rng, SKY_CROWD, self.milky_way)])
+        self.colours = np.vstack([self.colours, stars.star_colours(rng, SKY_CROWD) / 255.0 * crowd[:, None]])
+        self.directions, self.colours = self.directions.astype(np.float32), self.colours.astype(np.float32)
+        self._glow = self.milky_way.reshape(-1, 3)              # its map, flat, for quick look-ups
+        self._picture: pygame.Surface | None = None             # the sky as last drawn
+        self._key: tuple | None = None                          # ...for this camera (see draw)
+        self._moving = False                                    # whether the camera moved last frame
+        self._rough = False                                     # whether the picture was drawn quickly, while it moved
+        self._rays: dict[tuple, np.ndarray] = {}
+        self._small: dict[tuple, pygame.Surface] = {}
+        self._points: dict[tuple, tuple] = {}
+        self.turn = 0.0                                         # the sky turned about the vertical [degrees]
 
     def draw(self, surface: pygame.Surface, view: "View", lens: tuple[np.ndarray, float] | None = None) -> None:
-        """``lens`` = (black hole position [AU], its horizon radius [AU]) bends the starlight round it."""
-        cam = self.directions @ view.rotation.T              # rotation only: the stars are at infinity
-        colours, big = self.colours.astype(float), self.big
+        """Cover ``surface`` with the sky. ``lens`` = (black hole position [AU], its horizon radius
+        [AU]) bends the light round it. While the camera keeps moving, the Milky Way is drawn
+        coarser (it's soft, so it hardly shows), and properly again once it stops."""
+        key = (surface.get_size(), tuple(np.round(view.rotation, 4).ravel()), round(view.focal, 1), self.turn)
         if lens is not None:
-            cam, colours, big = self.lensed(cam, colours, big, view, *lens)
-        ahead = cam[:, 2] > 0.05
-        xy = view.centre + cam[ahead, :2] / cam[ahead, 2:3] * view.focal * np.array([1.0, -1.0])
-        width, height = surface.get_size()
-        inside = (xy[:, 0] >= 0) & (xy[:, 0] < width - 1) & (xy[:, 1] >= 0) & (xy[:, 1] < height - 1)
-        shown = np.clip(colours[ahead][inside], 0, 255).astype(int)
-        for (x, y), colour, large in zip(xy[inside].astype(int).tolist(), shown.tolist(), big[ahead][inside].tolist()):
-            surface.fill(colour, (x, y, 2 if large else 1, 2 if large else 1))
+            hole = view.to_camera(lens[0][np.newaxis, :])[0]
+            key += (tuple(np.round(hole / max(float(np.linalg.norm(hole)), 1e-30), 4)),
+                    round(math.log(max(float(np.linalg.norm(hole)) / lens[1], 1e-30)), 3))
+        if key != self._key:
+            self._rough = self._moving
+            self.render(surface, view, lens, rough=self._rough)
+            self._key, self._moving = key, True
+        else:
+            if self._rough:
+                self.render(surface, view, lens)
+                self._rough = False
+            self._moving = False
+        surface.blit(self._picture, (0, 0))
+
+    def render(self, screen: pygame.Surface, view: "View", lens, rough: bool = False) -> None:
+        """Draw the sky as seen through ``view`` into self._picture (in ``screen``'s pixel format,
+        so copying it over is quick): the Milky Way, worked out for every SKY_SCALE x SKY_SCALE
+        pixels (three times that if ``rough``) and smoothed, then the stars."""
+        width, height = size = screen.get_size()
+        turn = math.radians(self.turn)
+        spin = np.array([[math.cos(turn), -math.sin(turn), 0.0], [math.sin(turn), math.cos(turn), 0.0], [0.0, 0.0, 1.0]])
+        rotation = (view.rotation @ spin).astype(np.float32)     # from the sky's own frame to camera space
+        step = SKY_SCALE * (3 if rough else 1)
+        cols, rows = -(-width // step), -(-height // step)
+        rays, dark = self.rays(size, view.focal, step), None
+        if lens is not None:
+            rays, dark = self.unlensed(rays, view, *lens)
+        sky = self.glow_along(rays @ rotation) + np.array(BACKGROUND, dtype=np.float32)
+        if dark is not None:
+            sky[dark] = 0.0                                       # no light comes out of the shadow
+        if (cols, rows) not in self._small:
+            self._small[(cols, rows)] = pygame.Surface((cols, rows), 0, screen)
+        small = self._small[(cols, rows)]
+        pygame.surfarray.blit_array(small, np.clip(sky, 0.0, 255.0).astype(np.uint8).reshape(rows, cols, 3)
+                                    .transpose(1, 0, 2))
+        if self._picture is None or self._picture.get_size() != size:
+            self._picture = pygame.Surface(size, 0, small)
+        picture = self._picture
+        pygame.transform.smoothscale(small, size, picture)
+
+        cam = self.directions @ rotation.T                        # rotation only: the stars are at infinity
+        colours = self.colours
+        if lens is not None:
+            seen = self.could_be_seen(cam, view, *lens)
+            cam, colours = self.lensed(cam[seen], colours[seen], view, *lens)
+        depth = cam[:, 2]
+        scale = np.float32(view.focal) / np.maximum(depth, np.float32(0.05))
+        x = np.float32(view.centre[0]) + cam[:, 0] * scale
+        y = np.float32(view.centre[1]) - cam[:, 1] * scale
+        shown = np.flatnonzero((depth > 0.05) & (x >= 0) & (x < width) & (y >= 0) & (y < height))
+        x, y, colours = x[shown], y[shown], colours[shown]
+        px, py = x.astype(np.intp), y.astype(np.intp)             # a pixel each (if two share a pixel, which is
+        pixels = pygame.surfarray.pixels3d(picture)               # rare, one of them wins)...
+        pixels[px, py] = np.minimum(pixels[px, py] + colours, 255.0)
+        del pixels                                                # (unlocks the picture)
+        bright = np.flatnonzero(colours.max(axis=1) > SKY_POINT_LEVEL)   # ...and a glow round the bright ones
+        for sx, sy, colour in zip(x[bright].tolist(), y[bright].tolist(), colours[bright]):
+            sprite, m = self.point(colour)
+            picture.blit(sprite, (int(sx) - m, int(sy) - m), special_flags=pygame.BLEND_RGB_ADD)
+
+    def rays(self, size: tuple[int, int], focal: float, step: int) -> np.ndarray:
+        """Unit vectors (camera space, float32) through the middle of each step x step block of pixels."""
+        key = (size, round(focal, 3), step)
+        if key not in self._rays:
+            if len(self._rays) > 4:
+                self._rays.clear()
+            width, height = size
+            across = ((np.arange(-(-width // step)) + 0.5) * step - 0.5 - 0.5 * width) / focal
+            down = (0.5 * height - ((np.arange(-(-height // step)) + 0.5) * step - 0.5)) / focal
+            gx, gy = np.meshgrid(across, down)
+            rays = np.stack([gx, gy, np.ones_like(gx)], axis=-1).reshape(-1, 3)
+            self._rays[key] = (rays / np.linalg.norm(rays, axis=1, keepdims=True)).astype(np.float32)
+        return self._rays[key]
+
+    def glow_along(self, directions: np.ndarray) -> np.ndarray:
+        """The Milky Way's light (N, 3) along unit vectors ``directions`` (in the scene's frame),
+        blended between the four nearest pixels of its map."""
+        height, width = self.milky_way.shape[:2]
+        fy = np.clip((0.5 - np.arcsin(np.clip(directions[:, 2], -1.0, 1.0)) * np.float32(1.0 / math.pi)) * height
+                     - 0.5, 0.0, height - 1.001)
+        fx = (np.arctan2(directions[:, 1], directions[:, 0]) * np.float32(0.5 / math.pi) + 0.5) * width - 0.5
+        fx %= width
+        x0, y0 = fx.astype(np.intp), fy.astype(np.intp)
+        tx, ty = (fx - np.floor(fx))[:, None], (fy - np.floor(fy))[:, None]   # (staying float32)
+        x1 = np.where(x0 + 1 < width, x0 + 1, 0)
+        top, bottom = y0 * width, (y0 + 1) * width
+        corner = [np.take(self._glow, i, axis=0) for i in (top + x0, top + x1, bottom + x0, bottom + x1)]
+        upper = corner[0] + (corner[1] - corner[0]) * tx
+        lower = corner[2] + (corner[3] - corner[2]) * tx
+        return upper + (lower - upper) * ty
+
+    def point(self, colour: np.ndarray) -> tuple[pygame.Surface, int]:
+        """A bright star's sprite (see stars.point), made once per colour (to 2%)."""
+        level = max(float(colour.max()), 1.0)
+        key = (round(math.log(level) / 0.02), *np.round(colour / level * 32).astype(int).tolist())
+        if key not in self._points:
+            if len(self._points) > 400:
+                self._points.clear()
+            pixels, m = stars.point(colour)
+            self._points[key] = (to_surface(pixels, "RGB"), m)
+        return self._points[key]
 
     @staticmethod
-    def lensed(directions, colours, big, view: "View", centre_au: np.ndarray, r_s_au: float):
+    def could_be_seen(directions: np.ndarray, view: "View", centre_au: np.ndarray, r_s_au: float) -> np.ndarray:
+        """Which stars (``directions`` in camera space) could show on screen once a black hole bends
+        their light (see lensed). A star's main image moves straight away from the hole, by at most
+        the Einstein radius tE, so it can only land on screen if the star is within tE of it. Its
+        second image lands near the hole, and is hidden in the shadow unless the star is within
+        tE^2 / shadow = 0.77 radians (44 degrees) of the hole, however far away it is."""
+        hole = view.to_camera(centre_au[np.newaxis, :])[0]
+        distance = float(np.linalg.norm(hole))
+        if hole[2] <= 0 or distance < 4 * r_s_au:
+            return np.arange(len(directions))
+        width, height = 2.0 * view.centre
+        reach = math.atan(math.hypot(0.5 * width, 0.5 * height) / view.focal) + math.sqrt(2.0 * r_s_au / distance)
+        towards_hole = directions @ (hole / distance).astype(directions.dtype)
+        return np.flatnonzero((directions[:, 2] > math.cos(min(reach, math.pi)))
+                              | (towards_hole > math.cos(2.0 / PHOTON_RING)))
+
+    @staticmethod
+    def unlensed(rays: np.ndarray, view: "View", centre_au: np.ndarray, r_s_au: float):
+        """Where light seen along each of ``rays`` (camera space, unit vectors) near a black hole
+        really comes from, and which rays end in its shadow: the point-lens equation (see lensed)
+        run backwards, beta = theta - tE^2 / theta, which for theta inside the Einstein ring is on
+        the far side of the hole. (Lensing doesn't change surface brightness, so nothing else
+        changes.)"""
+        dark = np.zeros(len(rays), dtype=bool)
+        hole = view.to_camera(centre_au[np.newaxis, :])[0]
+        distance = float(np.linalg.norm(hole))
+        if hole[2] <= 0 or distance < 4 * r_s_au:
+            return rays, dark
+        axis = (hole / distance).astype(rays.dtype)
+        across, sin_t = Starfield.split(rays, axis)
+        theta = np.arctan2(sin_t, rays @ axis)
+        beta = theta - np.float32(2.0 * r_s_au / distance) / np.maximum(theta, np.float32(1e-9))
+        sources = (np.sin(beta) / np.maximum(sin_t, np.float32(1e-12)))[:, None] * across + np.cos(beta)[:, None] * axis
+        return sources, theta < PHOTON_RING * r_s_au / distance
+
+    @staticmethod
+    def split(directions: np.ndarray, axis: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(the part of each of ``directions`` square to ``axis``, its length: the sine of the angle
+        between them). Worked out this way, small angles stay accurate in float32."""
+        across = directions - (directions @ axis)[:, None] * axis
+        return across, np.sqrt(np.einsum("ij,ij->i", across, across))
+
+    @staticmethod
+    def lensed(directions, colours, view: "View", centre_au: np.ndarray, r_s_au: float):
         """Gravitational lensing by a black hole, using the point-lens equation.
 
         A star at angle b from the hole appears as two images, at (b +- sqrt(b^2 + 4 tE^2)) / 2:
         one pushed outwards, one on the opposite side inside the Einstein ring (radius tE =
-        sqrt(2 r_s / D) for stars far behind a hole at distance D), each brightened by the lens's
-        magnification. No starlight shows inside the shadow. (This weak-field formula is only
-        roughly right this close to a hole, but it shows the effect.)
+        sqrt(2 r_s / D) for stars far behind a hole at distance D), magnified (mu +- 1) / 2 times,
+        where mu = (u^2 + 2) / (u sqrt(u^2 + 4)) and u = b / tE. Far from the hole the first image
+        is just the star, and the second too faint to see, so it's left out. No starlight shows
+        inside the shadow. (This weak-field formula is only roughly right this close to a hole, but
+        it shows the effect.)
         """
         hole = view.to_camera(centre_au[np.newaxis, :])[0]
         distance = float(np.linalg.norm(hole))
         if hole[2] <= 0 or distance < 4 * r_s_au:
-            return directions, colours, big
-        axis = hole / distance
+            return directions, colours
+        axis = (hole / distance).astype(directions.dtype)
         theta_e = math.sqrt(2.0 * r_s_au / distance)
         theta_shadow = PHOTON_RING * r_s_au / distance
-        cos_b = np.clip(directions @ axis, -1.0, 1.0)
-        beta = np.arccos(cos_b)
-        near = (beta < 20 * theta_e) & (beta > 1e-9)
-        if not near.any():
-            return directions, colours, big
-        side = directions[near] - cos_b[near, None] * axis
-        side /= np.linalg.norm(side, axis=1, keepdims=True)
-        b = beta[near]
+        across, sin_b = Starfield.split(directions, axis)
+        b = np.maximum(np.arctan2(sin_b, directions @ axis), 1e-9)
         root = np.sqrt(b * b + 4.0 * theta_e**2)
         outer, inner = 0.5 * (b + root), 0.5 * (root - b)
         u = b / theta_e
         mu = (u * u + 2.0) / (2.0 * u * np.sqrt(u * u + 4.0))
-        directions, colours, big = directions.copy(), colours.copy(), big.copy()
-        directions[near] = np.cos(outer)[:, None] * axis + np.sin(outer)[:, None] * side
-        colours[near] *= np.minimum(mu + 0.5, 6.0)[:, None]
-        hidden = np.flatnonzero(near)[outer < theta_shadow]
-        directions[hidden] = -axis                           # swallowed by the shadow: point it behind us
-        echo = inner > theta_shadow                           # the second image, on the far side of the ring
-        mirror = np.cos(inner[echo])[:, None] * axis - np.sin(inner[echo])[:, None] * side[echo]
-        faint = colours[np.flatnonzero(near)[echo]] / np.minimum(mu[echo] + 0.5, 6.0)[:, None] \
-            * np.minimum(mu[echo] - 0.5, 6.0)[:, None]
-        return (np.vstack([directions, mirror]), np.vstack([colours, faint]),
-                np.concatenate([big, big[np.flatnonzero(near)[echo]]]))
+        sin_b = np.maximum(sin_b, 1e-12)
+        images = (np.sin(outer) / sin_b)[:, None] * across + np.cos(outer)[:, None] * axis
+        images[outer < theta_shadow] = -axis                 # swallowed by the shadow: point it behind us
+        echo = np.flatnonzero((inner > theta_shadow) & (0.5 * (mu - 1.0) * colours.max(axis=1) > 0.5))  # if it shows
+        mirror = np.cos(inner[echo])[:, None] * axis - (np.sin(inner[echo]) / sin_b[echo])[:, None] * across[echo]
+        return (np.vstack([images, mirror]),
+                np.vstack([colours * np.minimum(0.5 * (mu + 1.0), 6.0)[:, None],
+                           colours[echo] * np.minimum(0.5 * (mu[echo] - 1.0), 6.0)[:, None]]))
 
 
 class Sprites:
@@ -736,6 +888,7 @@ class Sprites:
 
     def __init__(self) -> None:
         self._stars: dict[tuple, tuple] = {}
+        self._big_stars: dict[tuple, tuple] = {}     # the last few big stars drawn, as they turn slowly
         self._smoke: np.ndarray | None = None
 
     def smoke(self) -> np.ndarray:
@@ -776,29 +929,45 @@ class Sprites:
             sprite = pygame.transform.smoothscale(sprite, (2 * n + 1, 2 * n + 1))
         return sprite, n
 
-    def star(self, radius: float, colour):
-        """(core sprite, core half-size, glow sprite, glow half-size). The glow is drawn additively."""
-        key = (self.size_step(radius), tuple(colour))
+    def star(self, radius: float, look: stars.StarLook, axis: np.ndarray, prime: np.ndarray,
+             tint) -> tuple[pygame.Surface, int]:
+        """A star (see stars.draw) ``radius`` pixels across its radius, in ``tint``. Small ones show no
+        surface, so they're made once per size and colour; big ones are drawn at most
+        stars.DETAIL_LIMIT pixels across and smoothed up, and kept until the star or the camera turns."""
+        if radius < stars.DETAIL_PX:
+            key = ("star", self.size_step(radius), tuple(tint), tuple(look.limb.tolist()))
+            if key not in self._stars:
+                if len(self._stars) > 200:
+                    self._stars.clear()
+                rgba, n = stars.draw(look, key[1], tint=tint)
+                self._stars[key] = (to_surface(rgba, "RGBA"), n)
+            return self._stars[key]
+        step = self.size_step(min(radius, stars.DETAIL_LIMIT))
+        size = int(math.ceil(radius)) + 1 if radius > stars.DETAIL_LIMIT else 0
+        turned = tuple(np.round(np.concatenate([axis, prime]) * 250.0).astype(int).tolist())   # to about 0.2 degrees
+        key = (id(look), step, size, round(radius / 8), tuple(tint), turned)
+        if key not in self._big_stars:
+            if len(self._big_stars) >= 8:
+                del self._big_stars[next(iter(self._big_stars))]
+            rgba, n = stars.draw(look, step, axis, prime, tint, shown=radius)
+            sprite = to_surface(rgba, "RGBA")
+            if size:
+                n = size
+                sprite = pygame.transform.smoothscale(sprite, (2 * n + 1, 2 * n + 1))
+            self._big_stars[key] = (sprite, n)
+        return self._big_stars[key]
+
+    def star_glow(self, radius: float, colour) -> tuple[pygame.Surface, int]:
+        """The light scattered round a star (see stars.glow; drawn additively), and its half-size."""
+        key = ("glow", self.size_step(radius), tuple(colour))
         if key not in self._stars:
             if len(self._stars) > 200:
                 self._stars.clear()
-            r = key[0]
-            # Big ones are made smaller and scaled up (they're soft anyway): much quicker.
-            n, _, _, rho, alpha = self._disc(min(r, 40.0))
-            whiteness = (np.clip(1.0 - rho, 0.0, 1.0) ** 0.6)[..., None]      # white-hot centre
-            rgb = (np.asarray(colour, dtype=float) * (1.0 - whiteness) + 255.0 * whiteness).astype(np.uint8)
-            core = to_surface(np.dstack([rgb, alpha]), "RGBA")
-            if r > 40.0:
-                n = int(math.ceil(r)) + 1
-                core = pygame.transform.smoothscale(core, (2 * n + 1, 2 * n + 1))
-            glow_radius = min(4.0 * r + 8.0, 420.0)
-            m, _, _, rho_glow, _ = self._disc(min(glow_radius, 60.0))
-            intensity = 0.5 * np.clip(1.0 - rho_glow, 0.0, 1.0) ** 2.5
-            glow = to_surface((intensity[..., None] * np.asarray(colour, dtype=float)).astype(np.uint8), "RGB")
-            if glow_radius > 60.0:
-                m = int(math.ceil(glow_radius)) + 1
+            pixels, m = stars.glow(key[1], colour)
+            glow = to_surface(pixels, "RGB")
+            if pixels.shape[0] != 2 * m + 1:
                 glow = pygame.transform.smoothscale(glow, (2 * m + 1, 2 * m + 1))
-            self._stars[key] = (core, n, glow, m)
+            self._stars[key] = (glow, m)
         return self._stars[key]
 
     def burst(self, radius: float, colour, strength: float) -> tuple[pygame.Surface, int]:
@@ -923,8 +1092,9 @@ class App:
         self.is_star = [b.is_star for b in preset.bodies]
         self.white_dwarf = [b.white_dwarf for b in preset.bodies]
         self.is_hole = [b.black_hole for b in preset.bodies]
-        self.looks = [None if b.is_star or b.black_hole else planets.look(b.surface, tuple(b.colour))
-                      for b in preset.bodies]            # what each planet's surface looks like
+        self.looks = [stars.look(tuple(b.colour), b.temperature) if b.is_star else None if b.black_hole
+                      else planets.look(b.surface, tuple(b.colour))
+                      for b in preset.bodies]            # what each star's and planet's surface looks like
         self.refresh_stars()
         self.trails = Trails(self.system.n, preset.trail_length)
         self.hole = next((f for f in self.system.fields if isinstance(f, physics.BlackHole)), None)
@@ -943,6 +1113,7 @@ class App:
         self.days_per_second = preset.days_per_second
         self.camera.distance = preset.view_distance / AU
         self.camera.yaw, self.camera.pitch = math.radians(-90.0), math.radians(preset.view_pitch)
+        self.starfield.turn = preset.sky_turn
         self.follow = -1
         self.paused = False
         self.set_status(preset.description, seconds=6)
@@ -1300,9 +1471,8 @@ class App:
                 if supernova_fade(nova.ejecta.age(self.system.t) / DAY) > 0.5:
                     goal = max(goal, min(3.2 * nova.ejecta.front(self.system.t) / AU, 5000.0))
             self.camera.distance += (goal - self.camera.distance) * 0.03
-        self.screen.fill(BACKGROUND)
         view = View(self.camera, self.screen.get_size())
-        self.starfield.draw(self.screen, view, self.lens())
+        self.starfield.draw(self.screen, view, self.lens())      # covers the whole screen
         if self.show_grid:
             self.draw_grid(view, positions)
             self.draw_hole_guides(view)
@@ -1624,9 +1794,13 @@ class App:
                     colour = dim(colour, round(redshift * 40) / 40)   # in steps, so the star sprites get reused
                 radius = min(max(radius, MIN_STAR_PX if is_star else MIN_PLANET_PX), MAX_BODY_PX)
                 if is_star:
-                    core, n, glow, m = self.sprites.star(radius, colour)
+                    glow, m = self.sprites.star_glow(radius, colour)
+                    width, height = self.screen.get_size()
+                    if x + m < 0 or x - m > width or y + m < 0 or y - m > height:
+                        continue                       # off the screen, glow and all
                     self.screen.blit(glow, (int(x - m), int(y - m)), special_flags=pygame.BLEND_RGB_ADD)
-                    self.screen.blit(core, (int(x - n), int(y - n)))
+                    disc, n = self.star_sprite(i, radius, view, colour)
+                    self.screen.blit(disc, (int(x - n), int(y - n)))
                 else:
                     look = self.looks[i]
                     reach = radius * (float(look.rings[0][-1]) if look is not None and look.rings is not None else 1.0)
@@ -1640,6 +1814,14 @@ class App:
                 label = self.label(self.system.names[i], self.colours[i])
                 reach = 0.75 * radius if self.is_hole[i] else radius     # tuck labels in against a big ring
                 self.screen.blit(label, (int(x + reach + 4), int(y - reach - label.get_height() + 4)))
+
+    def star_sprite(self, i: int, radius: float, view: View, tint) -> tuple[pygame.Surface, int]:
+        """Body i as a star ``radius`` pixels across its radius, in ``tint``: its surface turning about
+        its tilted axis (see planets.orientation)."""
+        look = self.looks[i] if isinstance(self.looks[i], stars.StarLook) else stars.look(tuple(self.colours[i]))
+        lean = zlib.crc32(self.system.names[i].encode()) % 360          # which way its axis leans
+        axis, prime = planets.orientation(look, self.system.t, lean)
+        return self.sprites.star(radius, look, view.rotation @ axis, view.rotation @ prime, tint)
 
     def planet_sprite(self, i: int, radius: float, view: View, cam: np.ndarray) -> tuple[pygame.Surface, int]:
         """Body i as a planet ``radius`` pixels across its radius: its surface turning about its tilted
